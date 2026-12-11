@@ -13,6 +13,7 @@ A small language model built from scratch: its own tokenizer, its own transforme
   | spark | ~1.9M | Quick tests |
   | ember | ~30M | TinyStories (stage 1) |
   | nova | ~91M | Later stages |
+  | comet | ~320M | Two cards (16k vocab) |
 
 - **Training:**
   - Picks the precision automatically: bf16 on Ampere and Ada cards (RTX A2000, RTX 2000 Ada, RTX 30xx/40xx), fp16 on Turing cards (RTX 2060, GTX 1650, T4), and fp32 on CPU.
@@ -189,11 +190,37 @@ python -m starseed tone --init-from runs/stella/best.pt --method simpo --ladder
 - **`chat`:** talk in the terminal (`/reset` starts over), or send one message with `--once "…"`.
 - **`tone`:** SimPO (the default) or ORPO. Neither needs a second copy of the model in memory, unlike DPO. A tenth of the pairs are held back, and it reports how often she prefers the answer you wanted, before and after. The result is `runs/tone/tone.pt`, and `--ladder` scores it too.
 
+## v0.5: living inside Stella, and two cards
+
+### Starseed as Stella's voice
+
+```bash
+python -m starseed serve      # the ladder's champion, on the CPU, at http://127.0.0.1:8093
+```
+
+- **How StellAI uses it:** StellAI v0.59+ talks to it the same way it talks to llama-server, so it can start it by itself. In Settings → Starseed, give it this folder, then pick Shadow (it answers quietly beside Qwen so you can compare) or Router (it answers what it's good at).
+- **Confidence:** every reply carries a confidence score (the average log-probability of the words she chose). StellAI hands anything she's unsure of to Qwen.
+- **A new champion loads by itself:** when the checkpoint changes, the next request picks it up with no restart.
+- **CPU by default:** a model this size answers in a second or two on the CPU, which leaves the graphics card to Qwen. Use `--device cuda` to run it on the card.
+- **Faster replies:** generation keeps a cache of what she has already read, so each new word costs one word's work instead of the whole conversation's.
+- **By hand:** `scripts/serve_linux.sh` and `scripts/serve_windows.bat`. Use `--host 0.0.0.0 --key SECRET` to let other computers reach it.
+
+### Two graphics cards
+
+```bash
+python -m starseed train --config configs/comet-2ada.toml --gpus 2
+```
+
+- **How it splits:** one training copy runs per card. Each trains on its own batches, and they average their gradients every step, so it's about 1.8× faster. Only the first copy logs, saves and scores on the ladder.
+- **comet (~320M) preset:** sized for two 16 GB cards, with the memory savers on.
+- **Platform:** multi-card training is for Linux (it uses NVIDIA's NCCL library). The smoke test also checks it with two CPU processes.
+- **Out of memory:** with several cards, the batch size can't shrink by itself, so it stops with advice instead.
+
 ## Roadmap
 
 - **v0.1 (done):** TinyStories (simple English)
 - **v0.2 (done):** Stella sync, Parquet and Hugging Face datasets, the model ladder, idle-aware training, memory savers, config files
 - **v0.3 (done):** general knowledge (FineWeb-Edu), distillation from Qwen, data mixes, starting from a checkpoint
 - **v0.4 (done):** chat training (SmolTalk, ShareGPT, Alpaca, Stella's chats), the chat command, tone training (SimPO/ORPO)
-- **v0.5:** multi-GPU training, and the router in StellAI
+- **v0.5 (done):** `serve` for StellAI's router (with a generation cache and confidence), multi-GPU training, the comet preset
 - **v0.6:** the graft track (a pruned small Qwen) racing the pure track on the ladder

@@ -29,6 +29,7 @@ PRESETS: dict[str, dict] = {
     "spark": dict(d_model=128, n_layers=4, n_heads=4, context=256),    # ~1.9M, for testing
     "ember": dict(d_model=512, n_layers=8, n_heads=8, context=512),    # ~30M, TinyStories
     "nova": dict(d_model=768, n_layers=12, n_heads=12, context=1024),  # ~91M, later stages
+    "comet": dict(d_model=1024, n_layers=24, n_heads=16, context=1024),  # ~320M (16k vocab), two cards
 }
 
 
@@ -58,11 +59,10 @@ def rope_tables(head_dim: int, length: int, base: float):
 
 
 def apply_rope(x, cos, sin):
-    # x: (B, H, T, D); rotate the two halves of each head
+    # x: (B, H, T, D); cos/sin: (T, D/2) for exactly these positions. Rotates the two halves of each head.
     half = x.shape[-1] // 2
     x1, x2 = x[..., :half], x[..., half:]
-    cos = cos[: x.shape[2]].to(x.dtype)
-    sin = sin[: x.shape[2]].to(x.dtype)
+    cos, sin = cos.to(x.dtype), sin.to(x.dtype)
     return torch.cat((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1)
 
 
@@ -75,15 +75,28 @@ class Attention(nn.Module):
         self.proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
         self.dropout = cfg.dropout
 
-    def forward(self, x, cos, sin):
+    def forward(self, x, cos, sin, cache=None):
+        """cache: a dict this layer keeps its keys and values in while generating (None when training)."""
         B, T, C = x.shape
         q, k, v = self.qkv(x).split(C, dim=2)
         q = q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         k = k.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
-        y = F.scaled_dot_product_attention(
-            q, k, v, is_causal=True, dropout_p=self.dropout if self.training else 0.0)
+        causal = True
+        if cache is not None:
+            if "k" in cache:
+                k = torch.cat((cache["k"], k), dim=2)
+                v = torch.cat((cache["v"], v), dim=2)
+                causal = T > 1          # one new token may look at everything before it
+            cache["k"], cache["v"] = k, v
+        if causal and k.shape[2] != T:  # several new tokens after a cache: an explicit causal mask
+            L = k.shape[2]
+            mask = torch.ones(T, L, dtype=torch.bool, device=x.device).tril(L - T)
+            y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+        else:
+            y = F.scaled_dot_product_attention(
+                q, k, v, is_causal=causal, dropout_p=self.dropout if self.training else 0.0)
         return self.proj(y.transpose(1, 2).contiguous().view(B, T, C))
 
 
@@ -108,8 +121,8 @@ class Block(nn.Module):
         self.n2 = RMSNorm(cfg.d_model)
         self.mlp = SwiGLU(cfg)
 
-    def forward(self, x, cos, sin):
-        x = x + self.attn(self.n1(x), cos, sin)
+    def forward(self, x, cos, sin, cache=None):
+        x = x + self.attn(self.n1(x), cos, sin, cache)
         return x + self.mlp(self.n2(x))
 
 
@@ -148,17 +161,21 @@ class Starseed(nn.Module):
     def _chunk_loss(self, h, t):
         return F.cross_entropy(self.head(h).float(), t, reduction="sum")
 
-    def forward(self, idx, targets=None, reduction: str = "mean"):
-        """With targets: (None, loss) when loss_chunk is on, else (logits, loss). reduction: mean | sum."""
+    def forward(self, idx, targets=None, reduction: str = "mean", caches=None, pos: int = 0):
+        """With targets: (None, loss) when loss_chunk is on, else (logits, loss). reduction: mean | sum.
+        caches/pos (generating): one dict per layer, and where these tokens start in the sequence."""
         T = idx.shape[1]
-        if T > self.cfg.context:
-            raise ValueError(f"Sequence length {T} exceeds context {self.cfg.context}")
+        if pos + T > self.cfg.context:
+            raise ValueError(f"Sequence length {pos + T} exceeds context {self.cfg.context}")
+        cos, sin = self.rope_cos[pos:pos + T], self.rope_sin[pos:pos + T]
         x = self.embed(idx)
-        for blk in self.blocks:
-            if self.grad_checkpoint and self.training and torch.is_grad_enabled():
-                x = torch.utils.checkpoint.checkpoint(blk, x, self.rope_cos, self.rope_sin, use_reentrant=False)
+        for i, blk in enumerate(self.blocks):
+            if caches is not None:
+                x = blk(x, cos, sin, caches[i])
+            elif self.grad_checkpoint and self.training and torch.is_grad_enabled():
+                x = torch.utils.checkpoint.checkpoint(blk, x, cos, sin, use_reentrant=False)
             else:
-                x = blk(x, self.rope_cos, self.rope_sin)
+                x = blk(x, cos, sin)
         h = self.norm(x)
         if targets is None:
             return self.head(h), None
@@ -183,19 +200,55 @@ class Starseed(nn.Module):
 
     @torch.no_grad()
     def generate(self, idx, max_new_tokens: int, temperature: float = 0.8,
-                 top_k: int | None = 50, stop_id: int | None = None):
+                 top_k: int | None = 50, stop_id: int | None = None, use_cache: bool = True, logprobs: list | None = None):
+        """Adds up to max_new_tokens to idx (batch 1 when use_cache). With the cache (v0.5) each new token costs one
+        token's work instead of the whole text's. logprobs: a list that receives each chosen token's log-probability
+        (how sure she was), for StellAI's router."""
+        if not use_cache:
+            return self._generate_plain(idx, max_new_tokens, temperature, top_k, stop_id, logprobs)
+        ctx = self.cfg.context
+        keep = max(1, (ctx * 3) // 4)         # when the text outgrows her memory: start again from the last 3/4
+
+        def prefill(seq):
+            caches = [{} for _ in self.blocks]
+            logits, _ = self(seq, caches=caches, pos=0)
+            return caches, seq.shape[1], logits[:, -1, :]
+        caches, pos, last = prefill(idx[:, -keep:] if idx.shape[1] > ctx else idx)
         for _ in range(max_new_tokens):
-            ctx = idx[:, -self.cfg.context:]
-            logits, _ = self(ctx)
-            logits = logits[:, -1, :].float()
-            if temperature <= 0:
-                nxt = logits.argmax(-1, keepdim=True)
-            else:
-                logits = logits / temperature
-                if top_k:
-                    v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
-                    logits[logits < v[:, [-1]]] = -float("inf")
-                nxt = torch.multinomial(F.softmax(logits, -1), 1)
+            nxt, lp = self._pick(last.float(), temperature, top_k)
+            if logprobs is not None:
+                logprobs.append(lp)
+            idx = torch.cat((idx, nxt), dim=1)
+            if stop_id is not None and int(nxt[0, 0]) == stop_id:
+                break
+            if pos + 1 > ctx:
+                caches, pos, last = prefill(idx[:, -keep:])
+                continue
+            logits, _ = self(nxt, caches=caches, pos=pos)
+            pos += 1
+            last = logits[:, -1, :]
+        return idx
+
+    @staticmethod
+    def _pick(logits, temperature, top_k):
+        full = F.log_softmax(logits, -1)
+        if temperature <= 0:
+            nxt = logits.argmax(-1, keepdim=True)
+        else:
+            logits = logits / temperature
+            if top_k:
+                v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
+                logits = logits.masked_fill(logits < v[:, [-1]], -float("inf"))
+            nxt = torch.multinomial(F.softmax(logits, -1), 1)
+        return nxt, float(full.gather(-1, nxt)[0, 0])
+
+    @torch.no_grad()
+    def _generate_plain(self, idx, max_new_tokens, temperature, top_k, stop_id, logprobs=None):
+        for _ in range(max_new_tokens):
+            logits, _ = self(idx[:, -self.cfg.context:])
+            nxt, lp = self._pick(logits[:, -1, :].float(), temperature, top_k)
+            if logprobs is not None:
+                logprobs.append(lp)
             idx = torch.cat((idx, nxt), dim=1)
             if stop_id is not None and int(nxt[0, 0]) == stop_id:
                 break

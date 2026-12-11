@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+import urllib.error
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -170,6 +172,60 @@ def main():
                             epochs=2, lr=1e-3, device="cpu")
             assert os.path.isfile(rt["path"]) and rt["after"] >= rt["before"], rt
         print("chat training, chat and tone: ok")
+
+        # v0.5: the generation cache gives exactly the same words, only faster
+        from starseed.model import ModelConfig
+        ckm = torch.load(os.path.join(out, "ckpt.pt"), map_location="cpu", weights_only=False)
+        gm = Starseed(ModelConfig(**ckm["model_config"]))
+        gm.load_state_dict(ckm["model"])
+        gm.eval()
+        start = torch.randint(0, 300, (1, 12))
+        plain = gm.generate(start, 80, temperature=0, use_cache=False)
+        cached = gm.generate(start, 80, temperature=0, use_cache=True)
+        assert torch.equal(plain, cached), "the cache changes nothing but speed"
+        lps = []
+        long = gm.generate(start, 300, temperature=0.8, use_cache=True, logprobs=lps)   # past her 256-token memory
+        assert long.shape[1] == 312 and len(lps) == 300 and all(lp <= 0 for lp in lps)
+        print("generation cache: same words, and it keeps going past the context")
+
+        # v0.5: the model server StellAI talks to
+        from starseed.serve import serve as start_server
+        import urllib.request
+        holder = {}
+        th = threading.Thread(target=start_server, kwargs=dict(checkpoint=os.path.join(d, "sft", "ckpt.pt"),
+                              port=0, device="cpu", key="k", ready=lambda srv: holder.setdefault("srv", srv)),
+                              daemon=True)
+        th.start()
+        for _ in range(100):
+            if "srv" in holder:
+                break
+            time.sleep(0.1)
+        base = f"http://127.0.0.1:{holder['srv'].server_address[1]}"
+        health = json.load(urllib.request.urlopen(base + "/health"))
+        assert health["ok"] and health["params"] > 0
+        req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(
+            {"messages": [{"role": "system", "content": "be kind"}, {"role": "user", "content": "Tell me about the star."}],
+             "max_tokens": 30}).encode(), headers={"Authorization": "Bearer k", "Content-Type": "application/json"})
+        r = json.load(urllib.request.urlopen(req))
+        assert r["choices"][0]["message"]["role"] == "assistant" and r["starseed"]["confidence"] <= 0, r
+        try:
+            urllib.request.urlopen(urllib.request.Request(base + "/v1/chat/completions", data=b"{}"))
+            raise AssertionError("a wrong key should be refused")
+        except urllib.error.HTTPError as e:
+            assert e.code == 401
+        holder["srv"].shutdown()
+        print("serve: ok,", r["choices"][0]["message"]["content"][:60])
+
+        # v0.5: two training copies sharing gradients (two CPU processes here; two cards on the server)
+        ddp_out = os.path.join(d, "ddp")
+        res = subprocess.run([sys.executable, "-m", "starseed", "train", "--gpus", "2", "--device", "cpu", "--preset",
+                              "spark", "--data", data, "--out", ddp_out, "--steps", "6", "--batch-size", "2",
+                              "--accum", "2", "--eval-every", "3", "--save-every", "3", "--log-every", "3",
+                              "--warmup", "2", "--no-ladder"], cwd=ROOT, capture_output=True, text=True, timeout=600)
+        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-3000:]
+        assert torch.load(os.path.join(ddp_out, "ckpt.pt"), weights_only=False)["step"] == 6
+        assert json.load(open(os.path.join(ddp_out, "run.json")))["gpus"] == 2
+        print("two-copy training: ok")
 
         # Parquet in, text out (sharing the first dataset's tokenizer)
         try:

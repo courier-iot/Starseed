@@ -1,6 +1,7 @@
 """Training loop with mixed precision, auto-resume, and out-of-memory backoff."""
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -126,16 +127,30 @@ def evaluate(model, data, bs: int, ctx: int, n: int, device, autocast, rng):
 
 
 def train(cfg: TrainConfig) -> dict:
-    device = pick_device(cfg.device)
+    # v0.5: several GPUs (launched by `train --gpus N`, which starts one copy per card through torchrun). Every copy
+    # trains on its own batches and they average their gradients each step; only the first one logs and saves.
+    world = int(os.environ.get("WORLD_SIZE", "1"))
+    rank, local = int(os.environ.get("RANK", "0")), int(os.environ.get("LOCAL_RANK", "0"))
+    master = rank == 0
+    if world > 1:
+        import torch.distributed as dist
+        gpu = cfg.device != "cpu" and torch.cuda.is_available()
+        dist.init_process_group("nccl" if gpu else "gloo")
+        device = f"cuda:{local}" if gpu else "cpu"
+        if gpu:
+            torch.cuda.set_device(local)
+    else:
+        device = pick_device(cfg.device)
     dtype = pick_dtype(cfg.dtype, device)
-    torch.manual_seed(cfg.seed)
-    rng = np.random.default_rng(cfg.seed)
+    torch.manual_seed(cfg.seed)                         # the same starting weights on every card
+    rng = np.random.default_rng(cfg.seed + 1000 * rank)  # but different batches
+    say = print if master else (lambda *a, **k: None)
 
     if cfg.data_mix:
         mix = parse_mix(cfg.data_mix)
         first = mix[0][0]
         train_data, val_data = TokenMix(mix, "train"), TokenMix(mix, "val")
-        print("Data mix: " + ", ".join(f"{d} {w / sum(x for _, x in mix):.0%}" for d, w in mix))
+        say("Data mix: " + ", ".join(f"{d} {w / sum(x for _, x in mix):.0%}" for d, w in mix))
     else:
         from .chatdata import open_part
         first = cfg.data_dir
@@ -155,14 +170,14 @@ def train(cfg: TrainConfig) -> dict:
     if os.path.exists(ckpt_path) and not cfg.fresh:
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         mcfg = ModelConfig(**ckpt["model_config"])
-        print(f"Resuming from step {ckpt['step']}")
+        say(f"Resuming from step {ckpt['step']}")
     elif cfg.init_from:
         init = torch.load(cfg.init_from, map_location="cpu", weights_only=False)
         mcfg = ModelConfig(**init["model_config"])
         if mcfg.vocab_size != meta["vocab_size"]:
             raise ValueError(f"{cfg.init_from} uses a {mcfg.vocab_size}-token vocabulary but this data uses "
                              f"{meta['vocab_size']}: prepare the data with that model's tokenizer.json")
-        print(f"Starting from {cfg.init_from} (step {init.get('step')}); the preset is ignored")
+        say(f"Starting from {cfg.init_from} (step {init.get('step')}); the preset is ignored")
     else:
         mcfg = preset_config(cfg.preset, meta["vocab_size"])
 
@@ -173,6 +188,10 @@ def train(cfg: TrainConfig) -> dict:
     model.grad_checkpoint = cfg.grad_checkpoint
     model.loss_chunk = max(0, int(cfg.loss_chunk))
     opt = make_optimizer(model, cfg, device)
+    net = model
+    if world > 1:
+        from torch.nn.parallel import DistributedDataParallel as DDP
+        net = DDP(model, device_ids=[local] if device.startswith("cuda") else None)
     use_scaler = dtype == "fp16"
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler) if use_scaler else None
     step, best_val = 0, float("inf")
@@ -185,7 +204,7 @@ def train(cfg: TrainConfig) -> dict:
         step = ckpt["step"]
         best_val = ckpt.get("best_val", best_val)
         batch_size, accum = ckpt.get("batch_size", batch_size), ckpt.get("accum", accum)
-        rng = np.random.default_rng(cfg.seed + step)
+        rng = np.random.default_rng(cfg.seed + step + 1000 * rank)
         del ckpt
 
     amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(dtype)
@@ -197,10 +216,15 @@ def train(cfg: TrainConfig) -> dict:
     ctx = mcfg.context
     extras = [x for x, on in (("grad checkpointing", cfg.grad_checkpoint), (f"loss chunks {cfg.loss_chunk}",
               cfg.loss_chunk), ("polite", cfg.polite and device.startswith("cuda"))) if on]
-    print(f"Starseed | {model.num_params() / 1e6:.1f}M params | device {device} | {dtype} | "
-          f"batch {batch_size} x accum {accum} x ctx {ctx}" + (" | " + ", ".join(extras) if extras else ""))
-    with open(os.path.join(cfg.out_dir, "run.json"), "w") as f:     # what this run used, for the ladder and you
-        json.dump({"train": asdict(cfg), "model": mcfg.to_dict(), "device": device, "dtype": dtype}, f, indent=1)
+    if world > 1:
+        extras.append(f"{world} {'GPUs' if device.startswith('cuda') else 'processes'}")
+    say(f"Starseed | {model.num_params() / 1e6:.1f}M params | device {device} | {dtype} | "
+        f"batch {batch_size} x accum {accum} x ctx {ctx}" + (f" x {world}" if world > 1 else "") +
+        (" | " + ", ".join(extras) if extras else ""))
+    if master:
+        with open(os.path.join(cfg.out_dir, "run.json"), "w") as f:     # what this run used, for the ladder and you
+            json.dump({"train": asdict(cfg), "model": mcfg.to_dict(), "device": device, "dtype": dtype,
+                       "gpus": world}, f, indent=1)
     waited = 0.0
 
     model.train()
@@ -213,14 +237,17 @@ def train(cfg: TrainConfig) -> dict:
         try:
             opt.zero_grad(set_to_none=True)
             total = 0.0
-            for _ in range(accum):
+            for micro in range(accum):
                 x, y = train_data.batch(batch_size, ctx, rng)
                 x, y = torch.from_numpy(x).to(device), torch.from_numpy(y).to(device)
-                with autocast():
-                    _, loss = model(x, y)
-                loss = loss / accum
-                total += loss.item()
-                (scaler.scale(loss) if scaler else loss).backward()
+                # several cards: only the last micro-batch shares gradients (the others just add up locally)
+                sync = net.no_sync() if world > 1 and micro < accum - 1 else contextlib.nullcontext()
+                with sync:
+                    with autocast():
+                        _, loss = net(x, y)
+                    loss = loss / accum
+                    total += loss.item()
+                    (scaler.scale(loss) if scaler else loss).backward()
             if scaler:
                 scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
@@ -230,6 +257,8 @@ def train(cfg: TrainConfig) -> dict:
             else:
                 opt.step()
         except torch.cuda.OutOfMemoryError:
+            if world > 1:          # the cards must keep the same batch size, so there's no backing off here
+                raise RuntimeError("out of memory on one card: lower --batch-size, or add --grad-checkpoint")
             opt.zero_grad(set_to_none=True)
             if device.startswith("cuda"):
                 torch.cuda.empty_cache()
@@ -237,42 +266,47 @@ def train(cfg: TrainConfig) -> dict:
                 raise RuntimeError("Out of memory even at batch size 1; try a smaller preset.")
             batch_size //= 2
             accum *= 2  # keep the same effective batch
-            print(f"Out of memory: batch size now {batch_size}, accum {accum}")
+            say(f"Out of memory: batch size now {batch_size}, accum {accum}")
             continue
 
         step += 1
         last_loss = total
         if cfg.polite and device.startswith("cuda") and step % max(1, cfg.polite_every) == 0:
             from .polite import wait_until_quiet
-            w = wait_until_quiet(cfg.polite_threshold)
+            w = wait_until_quiet(cfg.polite_threshold, say=say)
             waited += w
             if w:
                 t0 = time.time()
         if step % cfg.log_every == 0 or step == 1:
             dt = time.time() - t0
             t0 = time.time()
-            tok_s = cfg.log_every * batch_size * accum * ctx / max(dt, 1e-9) if step > 1 else 0
-            print(f"step {step:>6} | loss {total:.4f} | lr {lr:.2e} | {tok_s:,.0f} tok/s")
-        if step % cfg.eval_every == 0 or step == cfg.max_steps:
+            tok_s = cfg.log_every * batch_size * accum * ctx * world / max(dt, 1e-9) if step > 1 else 0
+            say(f"step {step:>6} | loss {total:.4f} | lr {lr:.2e} | {tok_s:,.0f} tok/s")
+        if master and (step % cfg.eval_every == 0 or step == cfg.max_steps):
             vb = max(1, min(batch_size, 16))
             val = evaluate(model, val_data, vb, ctx, cfg.eval_batches, device, autocast, rng)
-            print(f"  val loss {val:.4f}")
+            say(f"  val loss {val:.4f}")
             if val < best_val:
                 best_val = val
                 save_checkpoint(best_path, model, opt, scaler, step, mcfg, cfg, batch_size, accum, best_val)
-        if step % cfg.save_every == 0 or step == cfg.max_steps:
+        if master and (step % cfg.save_every == 0 or step == cfg.max_steps):
             save_checkpoint(ckpt_path, model, opt, scaler, step, mcfg, cfg, batch_size, accum, best_val)
 
     result = {"step": step, "loss": last_loss, "best_val": best_val,
-              "batch_size": batch_size, "accum": accum, "waited_s": round(waited)}
-    if cfg.ladder and os.path.isfile(best_path):
+              "batch_size": batch_size, "accum": accum, "waited_s": round(waited), "gpus": world}
+    if world > 1:
+        import torch.distributed as dist
+        dist.barrier()
+        dist.destroy_process_group()
+        del net
+    if master and cfg.ladder and os.path.isfile(best_path):
         from . import ladder
         if ladder.ready():
             del model, opt
             if device.startswith("cuda"):
                 torch.cuda.empty_cache()
-            print("Scoring the best checkpoint on the ladder…")
+            say("Scoring the best checkpoint on the ladder…")
             entry = ladder.add(best_path, cfg.name or os.path.basename(os.path.normpath(cfg.out_dir)), device)
-            print(f"  bits per byte {entry['bpb']:.4f}" + ("  ★ new champion" if entry["is_champion"] else ""))
+            say(f"  bits per byte {entry['bpb']:.4f}" + ("  ★ new champion" if entry["is_champion"] else ""))
             result["ladder"] = {"bpb": entry["bpb"], "champion": entry["is_champion"]}
     return result

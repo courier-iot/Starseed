@@ -1,0 +1,14 @@
+# comet (~320M) on two RTX 2000 Ada cards. Start with: python -m starseed train --config configs/comet-2ada.toml --gpus 2
+# Each card takes batch_size x accum sequences per step; the cards share gradients, so the step is twice as big.
+[train]
+preset = "comet"
+data_mix = ["data/fineweb-edu:0.75", "data/distill:0.22", "data/stella:0.03"]
+out_dir = "runs/comet"
+name = "comet (2x Ada)"
+batch_size = 8
+accum = 8
+max_steps = 80000
+lr = 3e-4
+warmup = 2000
+grad_checkpoint = true
+loss_chunk = 4096

@@ -50,6 +50,24 @@ def _config_sets(path, key):
 
 
 def cmd_train(a):
+    if a.gpus and a.gpus > 1 and "WORLD_SIZE" not in os.environ:
+        # one copy per card, started by PyTorch's own launcher; each finds its card from LOCAL_RANK
+        argv, skip = [], False
+        for x in sys.argv[1:]:
+            if skip:
+                skip = False
+                continue
+            if x == "--gpus":
+                skip = True
+                continue
+            if x.startswith("--gpus="):
+                continue
+            argv.append(x)
+        cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={a.gpus}",
+               "-m", "starseed"] + argv
+        print(f"Starting {a.gpus} training copies (one per {'process' if a.device == 'cpu' else 'card'})…")
+        import subprocess
+        sys.exit(subprocess.call(cmd))
     from .train import train
     train(build_train_config(a))
 
@@ -184,6 +202,12 @@ def cmd_tone(a):
             print(f"On the ladder: {e['bpb']:.4f} bits per byte" + ("  ★ new champion" if e["is_champion"] else ""))
 
 
+def cmd_serve(a):
+    from .serve import serve
+    serve(a.checkpoint, a.host, a.port, a.device, a.tokenizer, a.key or os.environ.get("STARSEED_KEY", ""),
+          a.threads, a.assistant)
+
+
 def cmd_info(a):
     print(f"Starseed v{__version__}")
     try:
@@ -232,7 +256,8 @@ def main(argv=None):
     s.add_argument("--config", help="a TOML file of settings (configs/*.toml); flags given here win")
     s.add_argument("--data")
     s.add_argument("--out")
-    s.add_argument("--preset", choices=["spark", "ember", "nova"])
+    s.add_argument("--preset", choices=["spark", "ember", "nova", "comet"])
+    s.add_argument("--gpus", type=int, help="train on this many cards at once (Linux; e.g. 2 with two RTX 2000 Ada)")
     s.add_argument("--name", help="this run's name on the ladder")
     s.add_argument("--batch-size", type=int)
     s.add_argument("--accum", type=int)
@@ -349,6 +374,17 @@ def main(argv=None):
     s.add_argument("--name")
     s.add_argument("--ladder", action="store_true", help="score the result on the ladder")
     s.set_defaults(fn=cmd_tone)
+
+    s = sub.add_parser("serve", help="answer StellAI (or anything OpenAI-compatible) as a model server")
+    s.add_argument("--checkpoint", default="ladder/champion/model.pt", help="reloaded by itself when it changes")
+    s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to answer other computers too")
+    s.add_argument("--port", type=int, default=8093)
+    s.add_argument("--device", default="cpu", help="cpu (default: leaves the GPU to Stella's main model) or cuda")
+    s.add_argument("--threads", type=int, default=0, help="CPU threads to use (0 = PyTorch's choice)")
+    s.add_argument("--tokenizer")
+    s.add_argument("--key", help="require this API key (or set STARSEED_KEY)")
+    s.add_argument("--assistant", default="Stella")
+    s.set_defaults(fn=cmd_serve)
 
     s = sub.add_parser("info", help="show version, GPU and presets")
     s.set_defaults(fn=cmd_info)

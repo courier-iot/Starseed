@@ -1,5 +1,25 @@
 # Starseed changelog
 
+## 0.5.0
+
+**Added**
+- **`serve`:** an OpenAI-compatible model server (the same language as llama-server) for StellAI's router.
+  - Each reply carries a confidence score.
+  - A new champion loads by itself, with no restart.
+  - It runs on the CPU by default, which leaves the GPU to Qwen.
+  - An API key is optional.
+  - `scripts/serve_linux.sh` and `scripts/serve_windows.bat` run it by hand.
+- **Generation cache (KV cache):** replies are several times faster, and give exactly the same words. When a conversation outgrows her memory, she keeps the last three quarters and carries on.
+- **Multi-GPU training:** `train --gpus N` starts one copy per card. They share gradients each step, and only the first copy logs, saves and scores. This is for Linux.
+- **comet preset:** about 320M parameters, with `configs/comet-2ada.toml` for two cards.
+- **Smoke test:** checks that the cache gives the same words, that the server works, and that two-process training works.
+
+**Changed**
+- `generate` can report how sure she was of each word.
+
+**Removed**
+- Nothing.
+
 ## 0.4.0
 
 **Added**
