@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+data/
+runs/
+*.bin
+*.pt
+.venv/
+*.zip
