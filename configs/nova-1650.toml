@@ -1,0 +1,10 @@
+# Starseed on the GTX 1650 (4 GB): nova only fits with the memory savers on. Slow, but it runs.
+[train]
+preset = "nova"
+data_dir = "data/fineweb-edu"
+out_dir = "runs/nova-1650"
+name = "nova (1650)"
+batch_size = 2
+accum = 32
+grad_checkpoint = true
+loss_chunk = 2048

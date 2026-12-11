@@ -42,6 +42,8 @@ The first run downloads TinyStories (about 2 GB), trains the tokenizer, and enco
 ## Commands
 
 ```bash
+python -m starseed sync                              # Stella's chats, from StellAI
+python -m starseed ladder show                       # how the models compare
 python -m starseed info                              # version, GPU, bf16 support
 python -m starseed prepare --out data/tinystories    # or: --source file --train-file my.txt
 python -m starseed train --preset ember --steps 20000
@@ -60,10 +62,72 @@ python -m starseed sample --checkpoint runs/ember/best.pt --prompt "Once upon a 
 
 If a value is too high, Starseed lowers it automatically.
 
+## v0.2: Stella, big datasets, the ladder
+
+### Stella sync (no files to move)
+
+Pull Stella's training set straight from your StellAI server (v0.57 or newer). The address is the same one you use for the web chat:
+
+```bash
+python -m starseed sync --hub http://SERVER:8092 --key YOUR_API_KEY --save   # first time
+python -m starseed sync                                                     # after that
+```
+
+Each sync merges new chats into `data/stella/stella.txt`, and tone pairs into `data/stella/pairs.jsonl`, with no duplicates. Dated copies go in `data/stella/raw/`. To sync every night:
+
+- Linux: add `0 3 * * * cd ~/Starseed && .venv/bin/python -m starseed sync` to `crontab -e`.
+- Windows: create a Task Scheduler task that runs `.venv\Scripts\python -m starseed sync` in the Starseed folder.
+
+### Big datasets (Parquet and Hugging Face)
+
+```bash
+# A Hugging Face dataset, downloaded one Parquet file at a time (each deleted after use):
+python -m starseed prepare --out data/fineweb-edu --source hf --dataset HuggingFaceFW/fineweb-edu \
+    --hf-path sample/10BT --max-mb 2000 --tokenizer data/tinystories/tokenizer.json
+# Parquet files you already have:
+python -m starseed prepare --out data/mine --source parquet --train-file "downloads/*.parquet" --text-column text
+```
+
+`--tokenizer` reuses an existing vocabulary so models stay comparable. Gated datasets need `HF_TOKEN` set. Check each dataset's licence before training on it.
+
+### The model ladder
+
+Every model takes the same exam and the best one is kept as champion.
+
+```bash
+python -m starseed ladder init --exam data/tinystories/raw/val.txt   # once
+python -m starseed ladder show --samples 2                           # scores, growth, what each one writes
+python -m starseed ladder judge --url http://SERVER:8080             # optional: Stella's Qwen grades the samples
+```
+
+- **Automatic scoring:** after `train`, the best checkpoint is scored and added by itself (skip it with `--no-ladder`).
+- **The score:** bits per byte, where lower is better. It's measured per byte of text, so models with different tokenizers compare fairly.
+- **The champion:** always sits at `ladder/champion/model.pt`. Older models stay in `ladder/models/` for rollback until you run `ladder prune --keep 5`.
+- **Choosing by the judge:** `ladder rule --by judge` makes the judge's grades pick the champion.
+
+### Sharing the card with Stella, and saving memory
+
+| Option | What it does | Cost |
+|---|---|---|
+| `--polite` | Pauses training while something else (Stella answering) is using the GPU | Only waits when the card is busy |
+| `--grad-checkpoint` | Recomputes activations during backward instead of keeping them | About 30% slower, much less memory |
+| `--loss-chunk 2048` | Computes the loss in pieces, never holding all the scores at once | Small |
+
+### Run settings in a file
+
+`configs/` holds ready-made runs: `ember-2060.toml`, `nova-ada.toml` (polite, for the server) and `nova-1650.toml` (memory savers on). Run one with:
+
+```bash
+python -m starseed train --config configs/nova-ada.toml
+```
+
+Flags given on the command line win over the file. Each run also writes the exact settings it used to `run.json`.
+
 ## Roadmap
 
-- **v0.1:** TinyStories (simple English)
-- **v0.2:** general knowledge (FineWeb-Edu / SmolLM-Corpus)
-- **v0.3:** personal fine-tuning on your own writing and chats
-- **v0.4:** chat-format training (SmolTalk)
-- **v0.5:** a router that decides when Starseed answers itself and when it hands off to a larger Ollama model
+- **v0.1 (done):** TinyStories (simple English)
+- **v0.2 (done):** Stella sync, Parquet and Hugging Face datasets, the model ladder, idle-aware training, memory savers, config files
+- **v0.3:** general knowledge (FineWeb-Edu / SmolLM-Corpus) and distillation from Qwen
+- **v0.4:** chat training (SmolTalk, Alpaca/ShareGPT formats), Stella's personality, tone pairs (ORPO/SimPO)
+- **v0.5:** multi-GPU training, and the router in StellAI
+- **v0.6:** the graft track (a pruned small Qwen) racing the pure track on the ladder

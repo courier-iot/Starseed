@@ -35,6 +35,29 @@ class TrainConfig:
     dtype: str = "auto"           # auto | bf16 | fp16 | fp32
     seed: int = 1337
     fresh: bool = False           # ignore an existing checkpoint
+    # v0.2
+    grad_checkpoint: bool = False  # recompute activations in backward: much less memory, ~30% slower
+    loss_chunk: int = 0            # >0: compute the loss this many tokens at a time (big vocab, small card)
+    polite: bool = False           # pause while something else (Stella) is using the graphics card
+    polite_every: int = 200        # steps between checks
+    polite_threshold: int = 30     # % utilization that counts as busy
+    ladder: bool = True            # when training ends, score best.pt on the ladder (if it has an exam)
+    name: str = ""                 # a name for this run on the ladder
+
+
+def load_config(path: str, **overrides) -> TrainConfig:
+    """A run's settings from a TOML file (configs/*.toml); keys are TrainConfig's fields. Command-line values
+    that were given explicitly win over the file."""
+    import tomllib
+    with open(path, "rb") as f:
+        d = tomllib.load(f)
+    d = d.get("train", d)
+    known = set(TrainConfig.__dataclass_fields__)
+    unknown = sorted(set(d) - known)
+    if unknown:
+        raise ValueError(f"{path}: unknown setting(s): {', '.join(unknown)}")
+    d.update({k: v for k, v in overrides.items() if v is not None})
+    return TrainConfig(**d)
 
 
 def pick_device(name: str) -> str:
@@ -127,6 +150,8 @@ def train(cfg: TrainConfig) -> dict:
         mcfg = preset_config(cfg.preset, meta["vocab_size"])
 
     model = Starseed(mcfg).to(device)
+    model.grad_checkpoint = cfg.grad_checkpoint
+    model.loss_chunk = max(0, int(cfg.loss_chunk))
     opt = make_optimizer(model, cfg, device)
     use_scaler = dtype == "fp16"
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler) if use_scaler else None
@@ -150,8 +175,13 @@ def train(cfg: TrainConfig) -> dict:
         return torch.autocast(device_type="cuda", dtype=amp_dtype)
 
     ctx = mcfg.context
+    extras = [x for x, on in (("grad checkpointing", cfg.grad_checkpoint), (f"loss chunks {cfg.loss_chunk}",
+              cfg.loss_chunk), ("polite", cfg.polite and device.startswith("cuda"))) if on]
     print(f"Starseed | {model.num_params() / 1e6:.1f}M params | device {device} | {dtype} | "
-          f"batch {batch_size} x accum {accum} x ctx {ctx}")
+          f"batch {batch_size} x accum {accum} x ctx {ctx}" + (" | " + ", ".join(extras) if extras else ""))
+    with open(os.path.join(cfg.out_dir, "run.json"), "w") as f:     # what this run used, for the ladder and you
+        json.dump({"train": asdict(cfg), "model": mcfg.to_dict(), "device": device, "dtype": dtype}, f, indent=1)
+    waited = 0.0
 
     model.train()
     t0 = time.time()
@@ -192,6 +222,12 @@ def train(cfg: TrainConfig) -> dict:
 
         step += 1
         last_loss = total
+        if cfg.polite and device.startswith("cuda") and step % max(1, cfg.polite_every) == 0:
+            from .polite import wait_until_quiet
+            w = wait_until_quiet(cfg.polite_threshold)
+            waited += w
+            if w:
+                t0 = time.time()
         if step % cfg.log_every == 0 or step == 1:
             dt = time.time() - t0
             t0 = time.time()
@@ -207,5 +243,16 @@ def train(cfg: TrainConfig) -> dict:
         if step % cfg.save_every == 0 or step == cfg.max_steps:
             save_checkpoint(ckpt_path, model, opt, scaler, step, mcfg, cfg, batch_size, accum, best_val)
 
-    return {"step": step, "loss": last_loss, "best_val": best_val,
-            "batch_size": batch_size, "accum": accum}
+    result = {"step": step, "loss": last_loss, "best_val": best_val,
+              "batch_size": batch_size, "accum": accum, "waited_s": round(waited)}
+    if cfg.ladder and os.path.isfile(best_path):
+        from . import ladder
+        if ladder.ready():
+            del model, opt
+            if device.startswith("cuda"):
+                torch.cuda.empty_cache()
+            print("Scoring the best checkpoint on the ladder…")
+            entry = ladder.add(best_path, cfg.name or os.path.basename(os.path.normpath(cfg.out_dir)), device)
+            print(f"  bits per byte {entry['bpb']:.4f}" + ("  ★ new champion" if entry["is_champion"] else ""))
+            result["ladder"] = {"bpb": entry["bpb"], "champion": entry["is_champion"]}
+    return result

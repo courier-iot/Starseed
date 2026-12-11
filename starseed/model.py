@@ -6,6 +6,7 @@ from dataclasses import dataclass, asdict
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 import torch.nn.functional as F
 
 
@@ -140,17 +141,40 @@ class Starseed(nn.Module):
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters())
 
-    def forward(self, idx, targets=None):
+    # v0.2: memory savers (both off by default, switched on by the trainer)
+    grad_checkpoint = False   # recompute each block during backward instead of keeping its activations
+    loss_chunk = 0            # >0: compute the loss this many tokens at a time (no full float32 logits copy)
+
+    def _chunk_loss(self, h, t):
+        return F.cross_entropy(self.head(h).float(), t, reduction="sum")
+
+    def forward(self, idx, targets=None, reduction: str = "mean"):
+        """With targets: (None, loss) when loss_chunk is on, else (logits, loss). reduction: mean | sum."""
         T = idx.shape[1]
         if T > self.cfg.context:
             raise ValueError(f"Sequence length {T} exceeds context {self.cfg.context}")
         x = self.embed(idx)
         for blk in self.blocks:
-            x = blk(x, self.rope_cos, self.rope_sin)
-        logits = self.head(self.norm(x))
-        loss = None
-        if targets is not None:
-            loss = F.cross_entropy(logits.float().view(-1, logits.size(-1)), targets.view(-1))
+            if self.grad_checkpoint and self.training and torch.is_grad_enabled():
+                x = torch.utils.checkpoint.checkpoint(blk, x, self.rope_cos, self.rope_sin, use_reentrant=False)
+            else:
+                x = blk(x, self.rope_cos, self.rope_sin)
+        h = self.norm(x)
+        if targets is None:
+            return self.head(h), None
+        if self.loss_chunk:
+            hf, tf = h.reshape(-1, h.size(-1)), targets.reshape(-1)
+            total = h.new_zeros((), dtype=torch.float32)
+            keep_nothing = self.training and torch.is_grad_enabled()
+            for i in range(0, hf.size(0), self.loss_chunk):
+                hc, tc = hf[i:i + self.loss_chunk], tf[i:i + self.loss_chunk]
+                if keep_nothing:   # recomputed in backward, so no chunk's logits stay in memory
+                    total = total + torch.utils.checkpoint.checkpoint(self._chunk_loss, hc, tc, use_reentrant=False)
+                else:
+                    total = total + self._chunk_loss(hc, tc)
+            return None, total if reduction == "sum" else total / tf.numel()
+        logits = self.head(h)
+        loss = F.cross_entropy(logits.float().view(-1, logits.size(-1)), targets.view(-1), reduction=reduction)
         return logits, loss
 
     @torch.no_grad()

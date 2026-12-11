@@ -1,20 +1,39 @@
-"""End-to-end CPU smoke test: prepare -> train -> resume -> sample. Needs PyTorch."""
+"""End-to-end CPU smoke test: prepare -> train -> resume -> sample, plus v0.2: memory savers, config files, Parquet,
+the ladder and the judge. Needs PyTorch (and pyarrow for the Parquet part)."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import torch  # noqa: E402
 
+from starseed import ladder  # noqa: E402
 from starseed.data import prepare  # noqa: E402
 from starseed.model import Starseed, preset_config  # noqa: E402
-from starseed.train import TrainConfig, train  # noqa: E402
+from starseed.train import TrainConfig, load_config, train  # noqa: E402
 
 STORY = ("Once upon a time there was a small star. The star wanted to learn. "
          "Every night it read one more story and grew a little brighter.\n<|endoftext|>\n")
+
+
+class Judge(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.dumps({"choices": [{"message": {"content": '{"quality": 6, "voice": 5}'}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 def main():
@@ -22,11 +41,28 @@ def main():
     # model shapes and tied weights
     m = Starseed(preset_config("spark", 300))
     assert m.head.weight is m.embed.weight
-    logits, loss = m(torch.randint(0, 300, (2, 16)), torch.randint(0, 300, (2, 16)))
+    x, y = torch.randint(0, 300, (2, 16)), torch.randint(0, 300, (2, 16))
+    logits, loss = m(x, y)
     assert logits.shape == (2, 16, 300) and loss.item() > 0
     for name in ("ember", "nova"):
         n = sum(p.numel() for p in Starseed(preset_config(name, 8192)).parameters()) / 1e6
         print(f"{name}: {n:.1f}M params")
+
+    # v0.2 memory savers give the same loss and gradients as the plain path
+    m.train()
+    ref_loss = m(x, y)[1]
+    ref_loss.backward()
+    ref_grad = m.embed.weight.grad.clone()
+    m.zero_grad()
+    m.grad_checkpoint, m.loss_chunk = True, 7
+    _, chunk_loss = m(x, y)
+    chunk_loss.backward()
+    assert abs(float(chunk_loss) - float(ref_loss)) < 1e-5, (float(chunk_loss), float(ref_loss))
+    assert torch.allclose(m.embed.weight.grad, ref_grad, atol=1e-6), "gradients match with the memory savers on"
+    m.grad_checkpoint, m.loss_chunk = False, 0
+    s_sum = m(x, y, reduction="sum")[1]
+    assert abs(float(s_sum) / y.numel() - float(ref_loss)) < 1e-4
+    print("memory savers: same loss and gradients")
 
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "stories.txt")
@@ -36,22 +72,78 @@ def main():
         meta = prepare(data, source="file", train_file=src, vocab_size=320, workers=1)
         assert meta["train_tokens"] > 1000
 
+        # the ladder: an exam the models never train on
+        ladder.LADDER_DIR = os.path.join(d, "ladder")
+        ladder.init(os.path.join(data, "raw", "val_split.txt"))
+
         out = os.path.join(d, "run")
         cfg = TrainConfig(data_dir=data, out_dir=out, preset="spark", batch_size=4, accum=1,
                           max_steps=30, warmup=5, eval_every=15, eval_batches=2,
-                          save_every=15, log_every=10, device="cpu", lr=3e-3)
+                          save_every=15, log_every=10, device="cpu", lr=3e-3, name="first")
         r1 = train(cfg)
         assert r1["step"] == 30 and os.path.exists(os.path.join(out, "ckpt.pt"))
+        assert r1["ladder"]["champion"], "the first model on the ladder is champion"
+        assert json.load(open(os.path.join(out, "run.json")))["train"]["preset"] == "spark"
 
         cfg.max_steps = 40  # resume
         r2 = train(cfg)
         assert r2["step"] == 40 and r2["loss"] < 5.0, r2
+        st = ladder.load()
+        assert len(st["entries"]) == 2 and all(e["bpb"] > 0 for e in st["entries"]), st["entries"]
+        print(ladder.table())
+
+        # a run from a config file, with the memory savers on
+        toml = os.path.join(d, "run.toml")
+        with open(toml, "w") as f:
+            f.write(f'[train]\npreset = "spark"\ndata_dir = "{data}"\nout_dir = "{os.path.join(d, "run2")}"\n'
+                    'batch_size = 4\naccum = 1\nmax_steps = 12\nwarmup = 2\neval_every = 6\neval_batches = 1\n'
+                    'save_every = 6\nlog_every = 6\ndevice = "cpu"\ngrad_checkpoint = true\nloss_chunk = 64\n'
+                    'name = "saver"\n')
+        c2 = load_config(toml, max_steps=14)
+        assert c2.max_steps == 14 and c2.grad_checkpoint and c2.loss_chunk == 64, "command-line values win"
+        try:
+            with open(os.path.join(d, "bad.toml"), "w") as f:
+                f.write('preset = "spark"\nbatchsize = 4\n')
+            load_config(os.path.join(d, "bad.toml"))
+            raise AssertionError("a misspelled setting should be refused")
+        except ValueError as e:
+            assert "batchsize" in str(e)
+        r3 = train(c2)
+        assert r3["step"] == 14 and len(ladder.load()["entries"]) == 3
+
+        # the judge (a fake OpenAI-compatible server)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Judge)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        graded = ladder.judge(f"http://127.0.0.1:{srv.server_address[1]}")
+        assert len(graded) == 3 and all(e["judge"] == 5.5 for e in ladder.load()["entries"])
+        srv.shutdown()
 
         res = subprocess.run([sys.executable, "-m", "starseed", "sample", "--checkpoint",
                               os.path.join(out, "ckpt.pt"), "--tokens", "20", "--device", "cpu"],
                              cwd=ROOT, capture_output=True, text=True)
         print(res.stdout)
         assert res.returncode == 0, res.stderr
+        res = subprocess.run([sys.executable, "-m", "starseed", "ladder", "show", "--ladder-dir",
+                              ladder.LADDER_DIR, "--samples", "1"], cwd=ROOT, capture_output=True, text=True)
+        assert res.returncode == 0 and "★" in res.stdout, res.stdout + res.stderr
+
+        # Parquet in, text out (sharing the first dataset's tokenizer)
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            print("pyarrow not installed: Parquet part skipped")
+        else:
+            pdir = os.path.join(d, "pq")
+            os.makedirs(pdir)
+            for i in range(2):
+                pq.write_table(pa.table({"id": list(range(300)), "text": [STORY.split("\n")[0] + f" {i}"] * 300}),
+                               os.path.join(pdir, f"part-{i}.parquet"))
+            meta2 = prepare(os.path.join(d, "pqdata"), source="parquet", train_file=pdir, workers=1,
+                            tokenizer=os.path.join(data, "tokenizer.json"))
+            assert meta2["train_tokens"] > 1000 and meta2["vocab_size"] == meta["vocab_size"]
+            print("parquet: ok")
+        ladder.LADDER_DIR = "ladder"
     print("smoke test passed")
 
 

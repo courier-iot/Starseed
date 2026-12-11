@@ -14,5 +14,5 @@ else
   echo "No NVIDIA GPU found, installing CPU PyTorch"
   pip install torch --index-url https://download.pytorch.org/whl/cpu
 fi
-pip install -r requirements.txt
+pip install -r requirements.txt pyarrow
 python -m starseed info

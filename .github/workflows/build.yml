@@ -21,12 +21,15 @@ jobs:
       - name: Install dependencies (CPU PyTorch)
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -r requirements.txt
+          pip install -r requirements.txt pyarrow
 
       - name: Tokenizer tests
         run: python tests/test_tokenizer.py
 
-      - name: Smoke test (prepare, train, resume, sample)
+      - name: v0.2 tests (sync, datasets, ladder, idle-aware)
+        run: python tests/test_v02.py
+
+      - name: Smoke test (prepare, train, resume, sample, ladder, Parquet)
         run: python tests/smoke_test.py
 
       - name: Publish release

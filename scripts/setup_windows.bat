@@ -14,7 +14,7 @@ if %errorlevel%==0 (
   echo No NVIDIA GPU found, installing CPU PyTorch
   pip install torch --index-url https://download.pytorch.org/whl/cpu || goto :error
 )
-pip install -r requirements.txt || goto :error
+pip install -r requirements.txt pyarrow || goto :error
 python -m starseed info
 pause
 exit /b 0

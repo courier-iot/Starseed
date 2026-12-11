@@ -1,7 +1,9 @@
-"""Command line: python -m starseed {prepare,train,sample,info}"""
+"""Command line: python -m starseed {prepare,train,sample,sync,ladder,info}"""
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import json
 import os
 import sys
 
@@ -10,18 +12,45 @@ from . import __version__
 
 def cmd_prepare(a):
     from .data import prepare
-    prepare(a.out, source=a.source, train_file=a.train_file, val_file=a.val_file,
-            vocab_size=a.vocab, tok_sample_mb=a.tok_sample_mb, max_mb=a.max_mb, workers=a.workers)
+    prepare(a.out, source=a.source, train_file=a.train_file, val_file=a.val_file, vocab_size=a.vocab,
+            tok_sample_mb=a.tok_sample_mb, max_mb=a.max_mb, workers=a.workers, text_column=a.text_column,
+            dataset=a.dataset, hf_config=a.hf_config, hf_split=a.hf_split, hf_path=a.hf_path,
+            tokenizer=a.tokenizer)
+
+
+# train options that map one-to-one onto TrainConfig fields (None = not given on the command line)
+TRAIN_FLAGS = {
+    "data": "data_dir", "out": "out_dir", "preset": "preset", "batch_size": "batch_size", "accum": "accum",
+    "steps": "max_steps", "lr": "lr", "warmup": "warmup", "eval_every": "eval_every", "save_every": "save_every",
+    "log_every": "log_every", "device": "device", "dtype": "dtype", "loss_chunk": "loss_chunk",
+    "polite_every": "polite_every", "polite_threshold": "polite_threshold", "name": "name",
+}
+
+
+def build_train_config(a):
+    from .train import TrainConfig, load_config
+    given = {field: getattr(a, flag) for flag, field in TRAIN_FLAGS.items() if getattr(a, flag) is not None}
+    for flag in ("fresh", "grad_checkpoint", "polite"):
+        if getattr(a, flag):
+            given[flag] = True
+    if a.no_ladder:
+        given["ladder"] = False
+    cfg = load_config(a.config, **given) if a.config else TrainConfig(**given)
+    if "out_dir" not in given and not (a.config and _config_sets(a.config, "out_dir")):
+        cfg = dataclasses.replace(cfg, out_dir=os.path.join("runs", cfg.preset))
+    return cfg
+
+
+def _config_sets(path, key):
+    import tomllib
+    with open(path, "rb") as f:
+        d = tomllib.load(f)
+    return key in d.get("train", d)
 
 
 def cmd_train(a):
-    from .train import TrainConfig, train
-    cfg = TrainConfig(data_dir=a.data, out_dir=a.out or os.path.join("runs", a.preset),
-                      preset=a.preset, batch_size=a.batch_size, accum=a.accum,
-                      max_steps=a.steps, lr=a.lr, warmup=a.warmup, eval_every=a.eval_every,
-                      save_every=a.save_every, log_every=a.log_every, device=a.device,
-                      dtype=a.dtype, fresh=a.fresh)
-    train(cfg)
+    from .train import train
+    train(build_train_config(a))
 
 
 def cmd_sample(a):
@@ -44,6 +73,66 @@ def cmd_sample(a):
         print(f"--- sample {i + 1} ---\n{text}\n")
 
 
+def cmd_sync(a):
+    from .sync import save_hub, sync
+    if a.save:
+        if not a.hub or not a.key:
+            sys.exit("--save needs --hub and --key")
+        save_hub(a.hub, a.key)
+    r = sync(a.hub, a.key, a.out)
+    print(f"Synced from {r['hub']}: {r['new_chats']} new chat(s), {r['total_chats']} in all; "
+          f"{r['new_pairs']} new tone pair(s), {r['total_pairs']} in all.")
+    if r.get("pairs_note"):
+        print("  (tone pairs: " + r["pairs_note"] + ")")
+    print(f"  Stella's text: {os.path.join(a.out, 'stella.txt')}")
+
+
+def cmd_ladder(a):
+    from . import ladder
+    if a.ladder_dir:
+        ladder.LADDER_DIR = a.ladder_dir
+    if a.action == "init":
+        if not a.exam:
+            sys.exit("give the exam text: --exam data/tinystories/raw/val.txt")
+        r = ladder.init(a.exam, mb=a.mb)
+        print(f"Exam set: {r['exam_chars']:,} characters, {r['prompts']} fixed prompts (ladder/prompts.json).")
+    elif a.action == "add":
+        if not a.checkpoint:
+            sys.exit("which checkpoint? e.g. python -m starseed ladder add runs/ember/best.pt")
+        e = ladder.add(a.checkpoint, a.name or "", a.device)
+        print(f"Added {e['name']}: {e['bpb']:.4f} bits per byte" + ("  ★ new champion" if e["is_champion"] else ""))
+        print()
+        print(ladder.table())
+    elif a.action == "show":
+        print(ladder.table())
+        if a.samples:
+            st = ladder.load()
+            for e in st["entries"][-a.samples:]:
+                print(f"\n=== {e['name']} ({e['added']}) ===")
+                for s in e["samples"]:
+                    print(f"> {s['prompt']}\n{s['text'].strip()[:400]}\n")
+    elif a.action == "judge":
+        if not a.url:
+            sys.exit("give the judge's address: --url http://SERVER:8080 (StellAI's model server)")
+        for g in ladder.judge(a.url, a.persona or "", a.key or "", a.model or "", only_missing=not a.all):
+            print(f"{g['name']}: quality {g['quality']:.0f}, voice {g['voice']:.0f}")
+        print()
+        print(ladder.table())
+    elif a.action == "rule":
+        st = ladder.set_rule(a.by)
+        print(f"The champion is now chosen by {'lowest bits per byte' if a.by == 'bpb' else 'best judge score'}.")
+        print(ladder.table(st))
+    elif a.action == "prune":
+        removed = ladder.prune(a.keep)
+        print(f"Removed {len(removed)} model(s); kept the best {a.keep} and the champion.")
+    elif a.action == "export":
+        st = ladder.load()
+        print("added,name,params,bpb,judge,champion")
+        for e in st["entries"]:
+            print(f"{e['added']},{json.dumps(e['name'])},{e['params']},{e['bpb']},"
+                  f"{'' if e.get('judge') is None else e['judge']},{int(e['id'] == st.get('champion'))}")
+
+
 def cmd_info(a):
     print(f"Starseed v{__version__}")
     try:
@@ -60,42 +149,61 @@ def cmd_info(a):
         print("Presets: " + ", ".join(PRESETS))
     except ImportError:
         print("PyTorch is not installed. Run the setup script first.")
+    try:
+        import pyarrow
+        print(f"pyarrow {pyarrow.__version__} (Parquet and Hugging Face datasets)")
+    except ImportError:
+        print("pyarrow is not installed (only needed for Parquet and Hugging Face datasets)")
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="starseed", description=f"Starseed v{__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("prepare", help="download data, train the tokenizer, encode tokens")
+    s = sub.add_parser("prepare", help="get the data, train the tokenizer, encode tokens")
     s.add_argument("--out", default="data/tinystories")
-    s.add_argument("--source", choices=["tinystories", "file"], default="tinystories")
-    s.add_argument("--train-file")
+    s.add_argument("--source", choices=["tinystories", "file", "parquet", "hf"], default="tinystories")
+    s.add_argument("--train-file", help="text file (file), or Parquet file/folder/pattern (parquet)")
     s.add_argument("--val-file")
+    s.add_argument("--dataset", help="Hugging Face dataset, e.g. HuggingFaceFW/fineweb-edu (source hf)")
+    s.add_argument("--hf-config", help="dataset config, e.g. sample-10BT")
+    s.add_argument("--hf-split", default="train")
+    s.add_argument("--hf-path", help="folder in the dataset repo holding Parquet files, e.g. sample/10BT")
+    s.add_argument("--text-column", default="text")
+    s.add_argument("--tokenizer", help="reuse this tokenizer.json (keeps one vocabulary across datasets)")
     s.add_argument("--vocab", type=int, default=8192)
     s.add_argument("--tok-sample-mb", type=float, default=20)
-    s.add_argument("--max-mb", type=float, help="only encode this many MB of the train text")
+    s.add_argument("--max-mb", type=float, help="only use this many MB of text")
     s.add_argument("--workers", type=int)
     s.set_defaults(fn=cmd_prepare)
 
     s = sub.add_parser("train", help="train a model (resumes automatically)")
-    s.add_argument("--data", default="data/tinystories")
+    s.add_argument("--config", help="a TOML file of settings (configs/*.toml); flags given here win")
+    s.add_argument("--data")
     s.add_argument("--out")
-    s.add_argument("--preset", default="ember", choices=["spark", "ember", "nova"])
-    s.add_argument("--batch-size", type=int, default=16)
-    s.add_argument("--accum", type=int, default=4)
-    s.add_argument("--steps", type=int, default=20000)
-    s.add_argument("--lr", type=float, default=6e-4)
-    s.add_argument("--warmup", type=int, default=500)
-    s.add_argument("--eval-every", type=int, default=500)
-    s.add_argument("--save-every", type=int, default=500)
-    s.add_argument("--log-every", type=int, default=20)
-    s.add_argument("--device", default="auto")
-    s.add_argument("--dtype", default="auto", choices=["auto", "bf16", "fp16", "fp32"])
+    s.add_argument("--preset", choices=["spark", "ember", "nova"])
+    s.add_argument("--name", help="this run's name on the ladder")
+    s.add_argument("--batch-size", type=int)
+    s.add_argument("--accum", type=int)
+    s.add_argument("--steps", type=int)
+    s.add_argument("--lr", type=float)
+    s.add_argument("--warmup", type=int)
+    s.add_argument("--eval-every", type=int)
+    s.add_argument("--save-every", type=int)
+    s.add_argument("--log-every", type=int)
+    s.add_argument("--device")
+    s.add_argument("--dtype", choices=["auto", "bf16", "fp16", "fp32"])
+    s.add_argument("--grad-checkpoint", action="store_true", help="much less memory, about 30%% slower")
+    s.add_argument("--loss-chunk", type=int, help="compute the loss N tokens at a time (e.g. 2048)")
+    s.add_argument("--polite", action="store_true", help="pause while Stella (or anything) is using the GPU")
+    s.add_argument("--polite-every", type=int)
+    s.add_argument("--polite-threshold", type=int)
+    s.add_argument("--no-ladder", action="store_true", help="don't score the result on the ladder")
     s.add_argument("--fresh", action="store_true", help="start over instead of resuming")
     s.set_defaults(fn=cmd_train)
 
     s = sub.add_parser("sample", help="generate text from a checkpoint")
-    s.add_argument("--checkpoint", default="runs/ember/best.pt")
+    s.add_argument("--checkpoint", default="ladder/champion/model.pt")
     s.add_argument("--tokenizer")
     s.add_argument("--prompt", default="Once upon a time")
     s.add_argument("--tokens", type=int, default=200)
@@ -105,12 +213,40 @@ def main(argv=None):
     s.add_argument("--device", default="auto")
     s.set_defaults(fn=cmd_sample)
 
+    s = sub.add_parser("sync", help="pull Stella's training set from the StellAI server")
+    s.add_argument("--hub", help="StellAI server address, e.g. http://SERVER:8092 (the same address as the web chat)")
+    s.add_argument("--key", help="StellAI API key")
+    s.add_argument("--save", action="store_true", help="remember --hub and --key for next time")
+    s.add_argument("--out", default="data/stella")
+    s.set_defaults(fn=cmd_sync)
+
+    s = sub.add_parser("ladder", help="compare models on a fixed exam and keep the best")
+    s.add_argument("action", choices=["init", "add", "show", "judge", "rule", "prune", "export"])
+    s.add_argument("checkpoint", nargs="?")
+    s.add_argument("--ladder-dir")
+    s.add_argument("--exam", help="(init) text the models never train on, e.g. a validation file")
+    s.add_argument("--mb", type=float, default=1.0, help="(init) how much of it to use")
+    s.add_argument("--name")
+    s.add_argument("--device", default="auto")
+    s.add_argument("--samples", type=int, default=0, help="(show) also print the last N models' samples")
+    s.add_argument("--url", help="(judge) OpenAI-compatible server, e.g. http://SERVER:8080")
+    s.add_argument("--key", help="(judge) its API key, if it has one")
+    s.add_argument("--model", help="(judge) model name, if the server needs one")
+    s.add_argument("--persona", help="(judge) who she should sound like")
+    s.add_argument("--all", action="store_true", help="(judge) grade every model again")
+    s.add_argument("--by", choices=["bpb", "judge"], default="bpb", help="(rule) how the champion is chosen")
+    s.add_argument("--keep", type=int, default=5, help="(prune) how many of the best to keep")
+    s.set_defaults(fn=cmd_ladder)
+
     s = sub.add_parser("info", help="show version, GPU and presets")
     s.set_defaults(fn=cmd_info)
 
     a = p.parse_args(argv)
-    a.fn(a)
+    try:
+        a.fn(a)
+    except (RuntimeError, ValueError) as e:
+        sys.exit(f"starseed: {e}")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

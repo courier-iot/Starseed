@@ -107,32 +107,72 @@ def encode_file(src: str, dst: str, tok_path: str, max_mb: float | None, workers
 
 def prepare(out_dir: str, source: str = "tinystories", train_file: str | None = None,
             val_file: str | None = None, vocab_size: int = 8192, tok_sample_mb: float = 20,
-            max_mb: float | None = None, workers: int | None = None) -> dict:
-    """Build out_dir/{tokenizer.json, train.bin, val.bin, meta.json}."""
+            max_mb: float | None = None, workers: int | None = None, text_column: str = "text",
+            dataset: str | None = None, hf_config: str | None = None, hf_split: str = "train",
+            hf_path: str | None = None, tokenizer: str | None = None) -> dict:
+    """Build out_dir/{tokenizer.json, train.bin, val.bin, meta.json}.
+
+    source: tinystories | file (plain text) | parquet (local files) | hf (a Hugging Face dataset).
+    tokenizer: reuse another dataset's tokenizer.json, so models trained on both share one vocabulary."""
     os.makedirs(out_dir, exist_ok=True)
     raw = os.path.join(out_dir, "raw")
+    os.makedirs(raw, exist_ok=True)
     if source == "tinystories":
         train_file = download(TINYSTORIES["train"], os.path.join(raw, "train.txt"))
         val_file = download(TINYSTORIES["val"], os.path.join(raw, "val.txt"))
     elif source == "file":
         if not train_file:
             raise ValueError("--train-file is required when --source file")
+    elif source == "parquet":
+        from .sources import local_parquet, parquet_to_text
+        if not train_file:
+            raise ValueError("--train-file (a Parquet file, folder or pattern) is required when --source parquet")
+        r = parquet_to_text(local_parquet(train_file), os.path.join(raw, "train.txt"), text_column, max_mb)
+        print(f"  {r['mb']} MB of text from {r['files']} Parquet file(s)")
+        train_file, max_mb = r["path"], None
+    elif source == "hf":
+        from .sources import hf_to_text
+        if not dataset:
+            raise ValueError("--dataset (e.g. HuggingFaceFW/fineweb-edu) is required when --source hf")
+        out = os.path.join(raw, "train.txt")
+        if os.path.exists(out) and os.path.getsize(out) > 0:
+            print("  already downloaded: " + out)
+        else:
+            r = hf_to_text(dataset, out, hf_config, hf_split, hf_path, text_column, max_mb or 2000,
+                           cache_dir=os.path.join(raw, "_downloads"))
+            print(f"  {r['mb']} MB of text from {r['files']} Parquet file(s)")
+        train_file, max_mb = out, None
     else:
         raise ValueError(f"Unknown source '{source}'")
 
-    if not val_file:  # carve a small validation split off the end of the train text
-        os.makedirs(raw, exist_ok=True)
+    if not val_file:  # the first documents (about 1%, at most 5 MB) become the validation split, streamed
         val_file = os.path.join(raw, "val_split.txt")
-        text = read_text(train_file, max_mb)
-        n = max(1, len(text) // 100)
-        with open(val_file, "w", encoding="utf-8") as f:
-            f.write(text[-n:])
         train_copy = os.path.join(raw, "train_split.txt")
-        with open(train_copy, "w", encoding="utf-8") as f:
-            f.write(text[:-n])
-        train_file = train_copy
+        size = os.path.getsize(train_file)
+        if max_mb:
+            size = min(size, int(max_mb * 1e6))
+        want = max(1, min(size // 100, 5_000_000))
+        got = 0
+        with open(val_file, "w", encoding="utf-8") as vf, open(train_copy, "w", encoding="utf-8") as tf:
+            for block in iter_docs(train_file, max_mb, batch_chars=1_000_000):
+                if got < want:
+                    docs = block.split(EOT)
+                    for i, d in enumerate(docs):
+                        piece = d + (EOT if i < len(docs) - 1 else "")
+                        if got < want:
+                            vf.write(piece)
+                            got += len(piece)
+                        else:
+                            tf.write(piece)
+                else:
+                    tf.write(block)
+        train_file, max_mb = train_copy, None
 
     tok_path = os.path.join(out_dir, "tokenizer.json")
+    if tokenizer and not os.path.exists(tok_path):
+        import shutil
+        shutil.copy(tokenizer, tok_path)
+        print(f"  using the tokenizer from {tokenizer}")
     if os.path.exists(tok_path):
         print("  tokenizer exists, reusing it")
         tok = Tokenizer.load(tok_path)

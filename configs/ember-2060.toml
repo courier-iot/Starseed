@@ -1,0 +1,12 @@
+# Starseed run settings for the RTX 2060 (6 GB). Use: python -m starseed train --config configs/ember-2060.toml
+# Any flag given on the command line wins over this file.
+[train]
+preset = "ember"
+data_dir = "data/tinystories"
+out_dir = "runs/ember"
+name = "ember (2060)"
+batch_size = 16
+accum = 4
+max_steps = 20000
+lr = 6e-4
+polite = false
