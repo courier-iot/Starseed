@@ -24,6 +24,7 @@ TRAIN_FLAGS = {
     "steps": "max_steps", "lr": "lr", "warmup": "warmup", "eval_every": "eval_every", "save_every": "save_every",
     "log_every": "log_every", "device": "device", "dtype": "dtype", "loss_chunk": "loss_chunk",
     "polite_every": "polite_every", "polite_threshold": "polite_threshold", "name": "name",
+    "init_from": "init_from", "mix": "data_mix",
 }
 
 
@@ -133,6 +134,33 @@ def cmd_ladder(a):
                   f"{'' if e.get('judge') is None else e['judge']},{int(e['id'] == st.get('champion'))}")
 
 
+def cmd_tokenizer(a):
+    from .data import train_shared_tokenizer
+    r = train_shared_tokenizer(a.inputs, a.out, a.vocab, a.mb_each)
+    print(f"Tokenizer with {r['vocab']:,} tokens: {r['path']}")
+    print(f"Prepare each dataset with --tokenizer {r['path']} so they can be mixed.")
+
+
+def cmd_distill(a):
+    from . import distill
+    if a.action == "generate":
+        if not a.url:
+            sys.exit("give the model server: --url http://SERVER:8080 (StellAI's llama-server)")
+        styles = [x.strip() for x in a.styles.split(",")] if a.styles else None
+        r = distill.generate(a.url, a.n, a.pieces, a.topics, styles, a.key or "", a.model or "", a.max_tokens,
+                             pause=a.pause)
+        print(f"Made {r['made']} piece(s) ({r['skipped']} too short or repeated, {r['failed']} to retry); "
+              f"{r['total_done']} of {r['target']} done.")
+    elif a.action == "status":
+        r = distill.status(a.pieces)
+        print(f"{r['pieces']} pieces, {r['mb']} MB of text: " + ", ".join(f"{k} {v}" for k, v in r["by_style"].items()))
+    elif a.action == "export":
+        r = distill.export(a.pieces, a.out)
+        print(f"{r['pieces']} pieces written to {r['path']}")
+        print(f"Next: python -m starseed prepare --out data/distill --source file --train-file {r['path']} "
+              "--tokenizer <your shared tokenizer.json>")
+
+
 def cmd_info(a):
     print(f"Starseed v{__version__}")
     try:
@@ -199,6 +227,9 @@ def main(argv=None):
     s.add_argument("--polite-every", type=int)
     s.add_argument("--polite-threshold", type=int)
     s.add_argument("--no-ladder", action="store_true", help="don't score the result on the ladder")
+    s.add_argument("--mix", action="append", metavar="DIR:WEIGHT",
+                   help="train on several prepared datasets at once, e.g. --mix data/fineweb-edu:0.7 --mix data/distill:0.3")
+    s.add_argument("--init-from", help="start from this checkpoint's weights, e.g. ladder/champion/model.pt")
     s.add_argument("--fresh", action="store_true", help="start over instead of resuming")
     s.set_defaults(fn=cmd_train)
 
@@ -237,6 +268,27 @@ def main(argv=None):
     s.add_argument("--by", choices=["bpb", "judge"], default="bpb", help="(rule) how the champion is chosen")
     s.add_argument("--keep", type=int, default=5, help="(prune) how many of the best to keep")
     s.set_defaults(fn=cmd_ladder)
+
+    s = sub.add_parser("tokenizer", help="train one tokenizer from several text files, to mix datasets")
+    s.add_argument("inputs", nargs="+", help="text files to learn from")
+    s.add_argument("--out", default="data/tokenizer.json")
+    s.add_argument("--vocab", type=int, default=16384)
+    s.add_argument("--mb-each", type=float, default=10, help="how much of each file to learn from")
+    s.set_defaults(fn=cmd_tokenizer)
+
+    s = sub.add_parser("distill", help="have Qwen write teaching text for Starseed")
+    s.add_argument("action", choices=["generate", "status", "export"])
+    s.add_argument("--url", help="(generate) OpenAI-compatible server, e.g. http://SERVER:8080")
+    s.add_argument("--key", help="(generate) its API key, if it has one")
+    s.add_argument("--model", help="(generate) model name, if the server needs one")
+    s.add_argument("--n", type=int, default=1000, help="(generate) how many pieces in all")
+    s.add_argument("--topics", help="(generate) your own topics file, one per line")
+    s.add_argument("--styles", help="(generate) e.g. explain,story,qa,howto,chat (default: all)")
+    s.add_argument("--max-tokens", type=int, default=700)
+    s.add_argument("--pause", type=float, default=0.0, help="(generate) seconds between requests")
+    s.add_argument("--pieces", default="data/distill/pieces.jsonl")
+    s.add_argument("--out", default="data/distill/train.txt", help="(export) the text file to write")
+    s.set_defaults(fn=cmd_distill)
 
     s = sub.add_parser("info", help="show version, GPU and presets")
     s.set_defaults(fn=cmd_info)

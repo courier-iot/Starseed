@@ -123,11 +123,43 @@ python -m starseed train --config configs/nova-ada.toml
 
 Flags given on the command line win over the file. Each run also writes the exact settings it used to `run.json`.
 
+## v0.3: the knowledge stage
+
+Starseed learns general knowledge from educational web text, plus text Qwen writes for it (distillation).
+
+```bash
+# 1. Qwen writes teaching text (resumable: stop it any time and run it again; one request at a time):
+python -m starseed distill generate --url http://SERVER:8080 --n 20000
+python -m starseed distill export
+
+# 2. Educational web text. Its tokenizer becomes the shared one:
+python -m starseed prepare --out data/fineweb-edu --source hf --dataset HuggingFaceFW/fineweb-edu \
+    --hf-path sample/10BT --max-mb 3000 --vocab 16384
+
+# 3. Everything else uses the same tokenizer, so it can be mixed:
+python -m starseed prepare --out data/distill --source file --train-file data/distill/train.txt \
+    --tokenizer data/fineweb-edu/tokenizer.json
+python -m starseed sync
+python -m starseed prepare --out data/stella --source file --train-file data/stella/stella.txt \
+    --tokenizer data/fineweb-edu/tokenizer.json
+
+# 4. Train on the mix (configs/knowledge-ada.toml: 75% web, 22% Qwen, 3% Stella):
+python -m starseed train --config configs/knowledge-ada.toml
+```
+
+- **Distillation:** Qwen writes on about 235 topics in five styles (explanations, stories, Q&A, how-tos, Stella conversations). Use your own list with `--topics my_topics.txt`, or limit the styles with `--styles explain,qa`. Qwen's thinking blocks are removed automatically.
+- **Two kinds of distillation:** this is sequence-level ("Qwen writes, Starseed learns"). Token-level distillation would need the same tokenizer as Qwen, so it waits for the graft track.
+- **`--mix DIR:WEIGHT`:** trains on several prepared datasets at once (`data_mix` in a config file). Every part must share a tokenizer, and Starseed checks this.
+- **`--init-from CHECKPOINT`:** starts a new run from an earlier model's weights (same tokenizer), for example `--init-from ladder/champion/model.pt` to keep teaching the champion something new.
+- **`python -m starseed tokenizer FILE… --vocab 16384`:** trains one tokenizer from a sample of several files, when you'd rather not use FineWeb's.
+
+The ladder compares the TinyStories models and the knowledge models fairly, even though their tokenizers differ, because it scores in bits per byte. For a fair knowledge exam, start a second ladder on general text: `ladder init --ladder-dir ladder-knowledge --exam data/fineweb-edu/raw/val_split.txt`.
+
 ## Roadmap
 
 - **v0.1 (done):** TinyStories (simple English)
 - **v0.2 (done):** Stella sync, Parquet and Hugging Face datasets, the model ladder, idle-aware training, memory savers, config files
-- **v0.3:** general knowledge (FineWeb-Edu / SmolLM-Corpus) and distillation from Qwen
+- **v0.3 (done):** general knowledge (FineWeb-Edu), distillation from Qwen, data mixes, starting from a checkpoint
 - **v0.4:** chat training (SmolTalk, Alpaca/ShareGPT formats), Stella's personality, tone pairs (ORPO/SimPO)
 - **v0.5:** multi-GPU training, and the router in StellAI
 - **v0.6:** the graft track (a pruned small Qwen) racing the pure track on the ladder

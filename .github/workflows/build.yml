@@ -29,6 +29,9 @@ jobs:
       - name: v0.2 tests (sync, datasets, ladder, idle-aware)
         run: python tests/test_v02.py
 
+      - name: v0.3 tests (distillation, shared tokenizer, data mixes)
+        run: python tests/test_v03.py
+
       - name: Smoke test (prepare, train, resume, sample, ladder, Parquet)
         run: python tests/smoke_test.py
 
@@ -40,5 +43,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists, skipping"
           else
-            gh release create "$TAG" --title "$TAG" --notes ""
+            git archive --format=zip --prefix="Starseed-$TAG/" -o "Starseed-$TAG.zip" HEAD
+            gh release create "$TAG" "Starseed-$TAG.zip" --title "$TAG" --notes ""
           fi

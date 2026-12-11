@@ -1,5 +1,5 @@
 """End-to-end CPU smoke test: prepare -> train -> resume -> sample, plus v0.2: memory savers, config files, Parquet,
-the ladder and the judge. Needs PyTorch (and pyarrow for the Parquet part)."""
+the ladder and the judge; v0.3: data mixes and starting from a checkpoint. Needs PyTorch (and pyarrow for the Parquet part)."""
 import json
 import os
 import subprocess
@@ -126,6 +126,19 @@ def main():
         res = subprocess.run([sys.executable, "-m", "starseed", "ladder", "show", "--ladder-dir",
                               ladder.LADDER_DIR, "--samples", "1"], cwd=ROOT, capture_output=True, text=True)
         assert res.returncode == 0 and "★" in res.stdout, res.stdout + res.stderr
+
+        # v0.3: a mix of two datasets with one tokenizer, starting from the first run's weights
+        src2 = os.path.join(d, "facts.txt")
+        with open(src2, "w", encoding="utf-8") as f:
+            f.write(("Stars are made of hot gas. The Sun is a star.\n<|endoftext|>\n") * 4000)
+        data2 = os.path.join(d, "data2")
+        prepare(data2, source="file", train_file=src2, workers=1, tokenizer=os.path.join(data, "tokenizer.json"))
+        cmix = TrainConfig(data_mix=[f"{data}:0.5", f"{data2}:0.5"], out_dir=os.path.join(d, "mixrun"),
+                           init_from=os.path.join(out, "ckpt.pt"), batch_size=4, accum=1, max_steps=8, warmup=2,
+                           eval_every=4, eval_batches=1, save_every=4, log_every=4, device="cpu", ladder=False)
+        rm = train(cmix)
+        assert rm["step"] == 8 and rm["loss"] < 6.0, rm
+        print("mix + init-from: ok")
 
         # Parquet in, text out (sharing the first dataset's tokenizer)
         try:

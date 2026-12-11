@@ -1,0 +1,19 @@
+# Stage 2, general knowledge (v0.3), on the RTX 2000 Ada sharing the card with Stella.
+# All three datasets must be prepared with the same tokenizer (see README, "The knowledge stage").
+# Use: python -m starseed train --config configs/knowledge-ada.toml
+[train]
+preset = "nova"
+data_mix = [
+  "data/fineweb-edu:0.75",   # educational web text
+  "data/distill:0.22",       # what Qwen wrote for Starseed
+  "data/stella:0.03",        # Stella's own chats: a little, so she isn't over-learned this early
+]
+out_dir = "runs/knowledge"
+name = "nova knowledge (Ada)"
+batch_size = 16
+accum = 8
+max_steps = 60000
+lr = 4e-4
+warmup = 1000
+loss_chunk = 4096
+polite = true

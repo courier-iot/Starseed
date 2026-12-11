@@ -5,12 +5,12 @@ import json
 import math
 import os
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 
 import numpy as np
 import torch
 
-from .data import TokenData
+from .data import TokenData, TokenMix, parse_mix
 from .model import ModelConfig, Starseed, preset_config
 
 
@@ -43,6 +43,9 @@ class TrainConfig:
     polite_threshold: int = 30     # % utilization that counts as busy
     ladder: bool = True            # when training ends, score best.pt on the ladder (if it has an exam)
     name: str = ""                 # a name for this run on the ladder
+    # v0.3
+    data_mix: list = field(default_factory=list)   # ["data/fineweb-edu:0.7", "data/distill:0.3"]: overrides data_dir
+    init_from: str = ""            # start from this checkpoint's weights (a new run, same tokenizer)
 
 
 def load_config(path: str, **overrides) -> TrainConfig:
@@ -128,15 +131,22 @@ def train(cfg: TrainConfig) -> dict:
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
 
-    with open(os.path.join(cfg.data_dir, "meta.json")) as f:
+    if cfg.data_mix:
+        mix = parse_mix(cfg.data_mix)
+        first = mix[0][0]
+        train_data, val_data = TokenMix(mix, "train"), TokenMix(mix, "val")
+        print("Data mix: " + ", ".join(f"{d} {w / sum(x for _, x in mix):.0%}" for d, w in mix))
+    else:
+        first = cfg.data_dir
+        train_data = TokenData(os.path.join(cfg.data_dir, "train.bin"))
+        val_data = TokenData(os.path.join(cfg.data_dir, "val.bin"))
+    with open(os.path.join(first, "meta.json")) as f:
         meta = json.load(f)
-    train_data = TokenData(os.path.join(cfg.data_dir, "train.bin"))
-    val_data = TokenData(os.path.join(cfg.data_dir, "val.bin"))
 
     os.makedirs(cfg.out_dir, exist_ok=True)
     ckpt_path = os.path.join(cfg.out_dir, "ckpt.pt")
     best_path = os.path.join(cfg.out_dir, "best.pt")
-    tok_src = os.path.join(cfg.data_dir, "tokenizer.json")
+    tok_src = os.path.join(first, "tokenizer.json")
     if os.path.exists(tok_src):
         import shutil
         shutil.copy(tok_src, os.path.join(cfg.out_dir, "tokenizer.json"))
@@ -146,10 +156,20 @@ def train(cfg: TrainConfig) -> dict:
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         mcfg = ModelConfig(**ckpt["model_config"])
         print(f"Resuming from step {ckpt['step']}")
+    elif cfg.init_from:
+        init = torch.load(cfg.init_from, map_location="cpu", weights_only=False)
+        mcfg = ModelConfig(**init["model_config"])
+        if mcfg.vocab_size != meta["vocab_size"]:
+            raise ValueError(f"{cfg.init_from} uses a {mcfg.vocab_size}-token vocabulary but this data uses "
+                             f"{meta['vocab_size']}: prepare the data with that model's tokenizer.json")
+        print(f"Starting from {cfg.init_from} (step {init.get('step')}); the preset is ignored")
     else:
         mcfg = preset_config(cfg.preset, meta["vocab_size"])
 
     model = Starseed(mcfg).to(device)
+    if ckpt is None and cfg.init_from:
+        model.load_state_dict(init["model"])
+        del init
     model.grad_checkpoint = cfg.grad_checkpoint
     model.loss_chunk = max(0, int(cfg.loss_chunk))
     opt = make_optimizer(model, cfg, device)

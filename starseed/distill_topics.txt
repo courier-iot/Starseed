@@ -1,0 +1,265 @@
+# Topics Qwen writes about for distillation (one per line; # starts a comment).
+# Use your own list with: python -m starseed distill generate --topics my_topics.txt
+
+# Space
+how stars are born
+why the Moon has phases
+black holes
+how rockets reach orbit
+the planets of the solar system
+what a light-year is
+how the International Space Station works
+why Mars is red
+comets and asteroids
+the Big Bang
+how telescopes work
+life support on a spaceship
+the Sun's layers
+eclipses
+exoplanets
+why astronauts float
+the Milky Way
+nebulae
+the Voyager probes
+how satellites stay up
+
+# Physics
+gravity
+friction
+why the sky is blue
+how magnets work
+electricity and circuits
+sound waves
+how lenses bend light
+energy and its forms
+heat and temperature
+pressure
+buoyancy
+simple machines
+momentum
+static electricity
+how a rainbow forms
+why ice floats
+the speed of light
+radio waves
+how batteries work
+nuclear energy
+
+# Chemistry
+atoms and molecules
+the periodic table
+chemical reactions
+acids and bases
+why iron rusts
+how soap cleans
+states of matter
+solutions and mixtures
+combustion
+polymers and plastics
+how baking powder works
+water's special properties
+crystals
+metals and alloys
+catalysts
+
+# Biology
+how cells work
+DNA and genes
+photosynthesis
+the human heart
+how the immune system fights germs
+evolution by natural selection
+ecosystems and food webs
+how bees make honey
+migration of birds
+how plants drink water
+the brain and neurons
+sleep
+how vaccines train the body
+fungi
+coral reefs
+how muscles move
+bacteria
+the water cycle in nature
+pollination
+how animals hibernate
+
+# Earth
+volcanoes
+earthquakes
+how mountains form
+weather fronts
+clouds
+how rivers shape land
+the water cycle
+climate and seasons
+ocean currents
+glaciers
+soil
+fossils
+tides
+hurricanes
+deserts
+rainforests
+the layers of the Earth
+minerals and rocks
+lightning
+the ozone layer
+
+# Technology
+how computers store information
+how the internet sends data
+what a CPU does
+how a GPU differs from a CPU
+how Wi-Fi works
+how a touchscreen works
+how GPS finds your location
+what an operating system does
+how encryption keeps secrets
+how 3D printers build objects
+how a microcontroller like an ESP32 works
+how solar panels make electricity
+how electric motors spin
+how a camera sensor captures light
+how compression makes files smaller
+what a database is
+how search engines rank pages
+how a language model predicts words
+open-source software
+how a web page loads
+
+# Programming
+what a variable is
+loops
+functions
+how to debug a program
+version control with git
+what an API is
+recursion
+sorting algorithms
+binary numbers
+how to read an error message
+writing clear code
+testing code
+what a bug is and how to find it
+data structures like lists and dictionaries
+how Python runs code
+the difference between compiled and interpreted languages
+how Android apps are built
+what JSON is
+regular expressions
+how to plan a small project
+
+# Making
+how to solder a wire
+how a breadboard works
+resistors and LEDs
+how to design a part for 3D printing
+measuring with calipers
+basic woodworking joints
+how a multimeter works
+choosing the right glue
+sanding and finishing wood
+reading a simple circuit diagram
+how servos move
+powering a project safely
+how to sketch an idea before building
+using a drill safely
+how gears change speed
+
+# Everyday life
+how to cook rice
+why bread rises
+budgeting money
+how to plan a week
+making a good habit stick
+how to take notes
+how to stay focused
+first aid for a small cut
+how to save energy at home
+how recycling works
+how to write a polite email
+staying safe online
+how to fix a flat bicycle tire
+caring for a houseplant
+how to learn a new skill
+
+# History
+the invention of writing
+ancient Egypt's pyramids
+the Roman roads
+the printing press
+the Silk Road
+how clocks were invented
+the first airplanes
+the space race
+the history of computers
+how the telephone was invented
+the Industrial Revolution
+ancient Greek science
+the history of maps
+how paper was invented
+early navigation by the stars
+
+# Math
+fractions
+percentages
+what pi is
+prime numbers
+probability
+how graphs show data
+the Pythagorean theorem
+negative numbers
+area and volume
+averages
+patterns and sequences
+exponential growth
+estimation
+symmetry
+how to read a chart
+
+# Thinking
+how to check if a claim is true
+the scientific method
+what makes a good argument
+how to solve a hard problem step by step
+learning from mistakes
+asking good questions
+how memory works when studying
+curiosity
+how to explain something simply
+working well in a team
+
+# Nature and animals
+how octopuses change color
+why cats purr
+how whales communicate
+ants and their colonies
+how birds fly
+why leaves change color
+how spiders spin webs
+wolves and packs
+how fish breathe
+the life cycle of a butterfly
+how trees grow rings
+animals that glow
+how dolphins sleep
+what makes a desert plant survive
+how seeds travel
+
+# Music and art
+how musical notes work
+rhythm and tempo
+how a guitar makes sound
+how colors mix
+perspective in drawing
+how animation creates motion
+pixel art
+how stories are structured
+writing a poem
+how films are made
+how video game levels are designed
+composing a simple melody
+why some sounds feel calm
+how photographs are composed
+the history of video games

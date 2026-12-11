@@ -168,6 +168,8 @@ def prepare(out_dir: str, source: str = "tinystories", train_file: str | None = 
                     tf.write(block)
         train_file, max_mb = train_copy, None
 
+    if not 257 <= vocab_size <= 65535:
+        raise ValueError("the vocabulary must be between 257 and 65,535 tokens (token files are 16-bit)")
     tok_path = os.path.join(out_dir, "tokenizer.json")
     if tokenizer and not os.path.exists(tok_path):
         import shutil
@@ -212,3 +214,67 @@ class TokenData:
         x = np.stack([self.data[s:s + context] for s in starts]).astype(np.int64)
         y = np.stack([self.data[s + 1:s + 1 + context] for s in starts]).astype(np.int64)
         return x, y
+
+
+def parse_mix(items) -> list[tuple[str, float]]:
+    """["data/fineweb-edu:0.7", "data/distill:0.3"] -> [(dir, weight)]. A part without a weight counts 1."""
+    out = []
+    for it in items:
+        it = str(it).strip()
+        path, _, w = it.rpartition(":") if ":" in it and it.rsplit(":", 1)[1].replace(".", "", 1).isdigit() else (it, "", "1")
+        weight = float(w)
+        if weight <= 0:
+            raise ValueError(f"{it}: the weight must be above 0")
+        out.append((path, weight))
+    if not out:
+        raise ValueError("the data mix is empty")
+    return out
+
+
+def tokenizer_fingerprint(data_dir: str) -> str:
+    import hashlib
+    with open(os.path.join(data_dir, "tokenizer.json"), "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+class TokenMix:
+    """Batches drawn from several token files at once, each sequence picked by the parts' weights."""
+
+    def __init__(self, parts: list[tuple[str, float]], split: str = "train"):
+        fps = {tokenizer_fingerprint(d) for d, _ in parts}
+        if len(fps) > 1:
+            raise ValueError("every dataset in a mix needs the same tokenizer: prepare them with "
+                             "--tokenizer <the same tokenizer.json>")
+        self.parts = [TokenData(os.path.join(d, f"{split}.bin")) for d, _ in parts]
+        total = sum(w for _, w in parts)
+        self.probs = np.array([w / total for _, w in parts])
+
+    def __len__(self):
+        return sum(len(p) for p in self.parts)
+
+    def batch(self, batch_size: int, context: int, rng: np.random.Generator):
+        counts = rng.multinomial(batch_size, self.probs)
+        xs, ys = [], []
+        for part, n in zip(self.parts, counts):
+            if n:
+                x, y = part.batch(int(n), context, rng)
+                xs.append(x)
+                ys.append(y)
+        return np.concatenate(xs), np.concatenate(ys)
+
+
+def train_shared_tokenizer(inputs: list[str], out: str, vocab_size: int = 16384, mb_each: float = 10) -> dict:
+    """One tokenizer from a sample of several text files, so every dataset prepared with it can be mixed."""
+    if not 257 <= vocab_size <= 65535:
+        raise ValueError("the vocabulary must be between 257 and 65,535 tokens (token files are 16-bit)")
+    parts = []
+    for path in inputs:
+        text = read_text(path, mb_each)
+        if not text.strip():
+            raise ValueError(f"{path} is empty")
+        parts.append(text)
+        print(f"  {path}: {len(text) / 1e6:.1f} MB")
+    tok = Tokenizer.train(EOT.join(parts), vocab_size, verbose=True)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    tok.save(out)
+    return {"vocab": tok.vocab_size, "path": out}
