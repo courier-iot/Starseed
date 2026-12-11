@@ -204,8 +204,11 @@ def cmd_tone(a):
 
 def cmd_serve(a):
     from .serve import serve
-    serve(a.checkpoint, a.host, a.port, a.device, a.tokenizer, a.key or os.environ.get("STARSEED_KEY", ""),
-          a.threads, a.assistant)
+    key = a.key or os.environ.get("STARSEED_KEY", "")
+    host = "0.0.0.0" if a.network else a.host
+    if host not in ("127.0.0.1", "localhost", "::1") and not key:
+        sys.exit("reachable from your network, Starseed needs a key: add --key SECRET (or set STARSEED_KEY)")
+    serve(a.checkpoint, host, a.port, a.device, a.tokenizer, key, a.threads, a.assistant)
 
 
 def cmd_info(a):
@@ -377,7 +380,9 @@ def main(argv=None):
 
     s = sub.add_parser("serve", help="answer StellAI (or anything OpenAI-compatible) as a model server")
     s.add_argument("--checkpoint", default="ladder/champion/model.pt", help="reloaded by itself when it changes")
-    s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to answer other computers too")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--network", action="store_true",
+                   help="reachable from your own network and Tailscale (never the open internet); needs --key")
     s.add_argument("--port", type=int, default=8093)
     s.add_argument("--device", default="cpu", help="cpu (default: leaves the GPU to Stella's main model) or cuda")
     s.add_argument("--threads", type=int, default=0, help="CPU threads to use (0 = PyTorch's choice)")

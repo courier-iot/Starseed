@@ -11,6 +11,10 @@ so StellAI can ask it for replies.
        of the words she chose (near 0 = sure, very negative = guessing); StellAI's router uses it.
 
 When the checkpoint file changes (a new champion), the next request loads it by itself, with no restart needed.
+Before any model exists the server still starts: the page works, and /v1 answers 503 until a model is trained.
+
+v0.6: the same port serves Starseed's web page (ladder, training, data, distillation, sync, chat). With --network
+it's reachable from your own network and Tailscale (never the open internet); --key protects it.
 It runs on the CPU by default (a model this size answers in a second or two there) so the graphics card stays
 with Stella's main model; --device cuda uses the card instead.
 """
@@ -34,8 +38,9 @@ class Brain:
         self.lock = threading.Lock()
         self.mtime = 0.0
         self.model = self.tok = None
-        self.info = {}
-        self.load()
+        self.info = {"model": None, "checkpoint": os.path.abspath(checkpoint)}
+        if os.path.isfile(checkpoint):
+            self.load()
 
     def load(self):
         import torch
@@ -58,6 +63,8 @@ class Brain:
 
     def maybe_reload(self):
         try:
+            if not os.path.isfile(self.checkpoint):
+                return
             if os.path.getmtime(self.checkpoint) != self.mtime:
                 time.sleep(1.0)          # the file may still be being written
                 self.load()
@@ -71,6 +78,8 @@ class Brain:
             raise ValueError("the last message must be the user's")
         with self.lock:
             self.maybe_reload()
+            if self.model is None:
+                raise LookupError(f"no model yet at {self.checkpoint}: train one first")
             torch = self.torch
             room = max(16, self.model.cfg.context - max_tokens)
             ids = self.tok.encode(prompt_text(msgs, self.assistant))
@@ -97,7 +106,16 @@ def _text(content) -> str:
     return str(content or "").strip()
 
 
-def make_handler(brain: Brain, key: str = ""):
+UI_FILE = os.path.join(os.path.dirname(__file__), "ui.html")
+
+
+def make_handler(brain: Brain, key: str = "", jobs=None, brains=None):
+    """Routes: / (the page), /health, /api/* (the page's data), /v1/* (for StellAI). Only your own network and
+    Tailscale may connect; everything but the page and /health needs the key when one is set."""
+    from . import ladder, web
+    from . import __version__
+    brains = brains if brains is not None else {}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -107,31 +125,126 @@ def make_handler(brain: Brain, key: str = ""):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
 
         def _authed(self):
             return not key or self.headers.get("Authorization", "") == "Bearer " + key
 
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+        def _gate(self):
+            if not web.allowed_address(self.client_address[0]):
+                self._send(403, {"error": "Starseed only answers your own network and Tailscale"})
+                return False
+            return True
+
         def do_GET(self):
-            if self.path.rstrip("/") == "/health":
-                return self._send(200, {"ok": True, **brain.info})
+            if not self._gate():
+                return
+            path = self.path.split("?")[0].rstrip("/") or "/"
+            if path in ("/", "/ui", "/index.html"):
+                with open(UI_FILE, "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            if path == "/health":
+                brain.maybe_reload()
+                return self._send(200, {"ok": True, "version": __version__, **brain.info})
             if not self._authed():
                 return self._send(401, {"error": "wrong key"})
-            if self.path.rstrip("/") == "/v1/models":
+            q = dict(x.split("=", 1) for x in self.path.split("?", 1)[1].split("&") if "=" in x) if "?" in self.path else {}
+            if path == "/v1/models":
                 return self._send(200, {"object": "list", "data": [{"id": "starseed", "object": "model",
                                                                     "owned_by": "you"}]})
+            if path == "/api/overview":
+                from .distill import status as distill_status
+                from .sync import load_hub
+                st = ladder.load() if ladder.ready() else None
+                champ = next((e for e in st["entries"] if e["id"] == st.get("champion")), None) if st else None
+                return self._send(200, {
+                    "version": __version__, "model": brain.info if brain.model is not None else None,
+                    "ladder": {"ready": ladder.ready(), "models": len(st["entries"]) if st else 0,
+                               "by": st.get("by", "bpb") if st else "bpb",
+                               "champion": {k: champ[k] for k in ("id", "name", "bpb", "judge", "added", "params")}
+                               if champ else None},
+                    "sync": {"hub": load_hub().get("hub", ""), "last": web.last_sync()},
+                    "settings": web.load_settings(), "jobs": jobs.list() if jobs else [],
+                    "configs": jobs.configs() if jobs else [], "data": web.datasets(),
+                    "exams": web.exam_candidates(),
+                    "distill": distill_status()})
+            if path == "/api/ladder":
+                return self._send(200, ladder.load() if ladder.ready() else {"entries": [], "champion": None})
+            if path.startswith("/api/jobs/") and jobs:
+                try:
+                    return self._send(200, jobs.log(path.split("/")[3], int(q.get("tail", 200))))
+                except (KeyError, OSError):
+                    return self._send(404, {"error": "no such job"})
+            if path == "/api/settings":
+                return self._send(200, web.load_settings())
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            if not self._gate():
+                return
             if not self._authed():
                 return self._send(401, {"error": "wrong key"})
-            if self.path.rstrip("/") != "/v1/chat/completions":
-                return self._send(404, {"error": "not found"})
+            path = self.path.split("?")[0].rstrip("/")
             try:
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-                r = brain.reply(body.get("messages") or [], max(1, min(1024, int(body.get("max_tokens") or 200))),
-                                float(body.get("temperature", 0.7)), int(body.get("top_k") or 40))
+                body = self._body()
+            except ValueError:
+                return self._send(400, {"error": "that isn't JSON"})
+            try:
+                if path == "/v1/chat/completions":
+                    return self._completion(brain, body)
+                if path == "/api/chat":
+                    which = str(body.get("model") or "champion")
+                    b = brain if which == "champion" else self._ladder_brain(which)
+                    r = b.reply(body.get("messages") or [], 200, float(body.get("temperature", 0.7)))
+                    return self._send(200, r)
+                if path == "/api/jobs" and jobs:
+                    return self._send(200, jobs.start(str(body.get("kind")), body.get("args") or {}))
+                if path.startswith("/api/jobs/") and path.endswith("/stop") and jobs:
+                    return self._send(200, jobs.stop(path.split("/")[3]))
+                if path == "/api/sync":
+                    return self._send(200, web.run_sync_now())
+                if path == "/api/settings":
+                    return self._send(200, web.save_settings(body))
+                if path == "/api/ladder/rule":
+                    return self._send(200, ladder.set_rule(str(body.get("by"))))
+                if path == "/api/ladder/init":
+                    exam = str(body.get("exam", ""))
+                    if exam not in web.exam_candidates():
+                        raise ValueError("choose one of the validation files listed")
+                    return self._send(200, ladder.init(exam))
+                if path == "/api/ladder/prune":
+                    return self._send(200, {"removed": ladder.prune(int(body.get("keep") or 5))})
+            except LookupError as e:
+                return self._send(503, {"error": str(e).strip("'")})
+            except KeyError:
+                return self._send(404, {"error": "not found"})
+            except (ValueError, TypeError) as e:
+                return self._send(400, {"error": str(e)})
+            self._send(404, {"error": "not found"})
+
+        def _ladder_brain(self, eid):
+            st = ladder.load()
+            if not any(e["id"] == eid for e in st["entries"]):
+                raise KeyError(eid)
+            if eid not in brains:
+                if len(brains) >= 2:
+                    brains.pop(next(iter(brains)))
+                brains[eid] = Brain(os.path.join(ladder.LADDER_DIR, "models", eid, "model.pt"), None, "cpu",
+                                    brain.assistant)
+            return brains[eid]
+
+        def _completion(self, b, body):
+            try:
+                r = b.reply(body.get("messages") or [], max(1, min(1024, int(body.get("max_tokens") or 200))),
+                            float(body.get("temperature", 0.7)), int(body.get("top_k") or 40))
+            except LookupError as e:
+                return self._send(503, {"error": {"message": str(e).strip("'")}})
             except (ValueError, TypeError, KeyError) as e:
                 return self._send(400, {"error": {"message": str(e)}})
             rid = f"chatcmpl-starseed-{int(time.time() * 1000)}"
@@ -152,15 +265,25 @@ def make_handler(brain: Brain, key: str = ""):
 
 def serve(checkpoint: str = "ladder/champion/model.pt", host: str = "127.0.0.1", port: int = DEFAULT_PORT,
           device: str = "cpu", tokenizer: str | None = None, key: str = "", threads: int = 0,
-          assistant: str = "Stella", ready=None) -> None:
+          assistant: str = "Stella", ready=None, scheduler: bool = True) -> None:
+    """host 0.0.0.0 (--network) lets your other computers and phone reach the page; the open internet never can."""
+    from . import web
     if threads:
         import torch
         torch.set_num_threads(threads)
-    if not os.path.isfile(checkpoint):
-        raise RuntimeError(f"no model at {checkpoint} yet: train one, or give --checkpoint")
+    if web.adopt_hub_from_env():
+        print("StellAI's address and Starseed's key were saved for Stella sync")
     brain = Brain(checkpoint, tokenizer, device, assistant)
-    srv = ThreadingHTTPServer((host, port), make_handler(brain, key))
-    print(f"Starseed is listening on http://{host}:{srv.server_address[1]} (Ctrl+C stops it)")
+    if brain.model is None:
+        print(f"No model at {checkpoint} yet: the page works, and replies start once one is trained")
+    jobs = web.Jobs()
+    srv = ThreadingHTTPServer((host, port), make_handler(brain, key, jobs))
+    stop = threading.Event()
+    if scheduler:
+        threading.Thread(target=web.sync_scheduler, args=(stop,), daemon=True, name="sync").start()
+    shown = "this computer's address" if host in ("0.0.0.0", "::") else host
+    print(f"Starseed is listening on port {srv.server_address[1]}: open http://{shown}:{srv.server_address[1]}/ "
+          "(Ctrl+C stops it)")
     if ready:
         ready(srv)
     try:
@@ -168,4 +291,6 @@ def serve(checkpoint: str = "ladder/champion/model.pt", host: str = "127.0.0.1",
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
+        jobs.stop_all()
         srv.server_close()

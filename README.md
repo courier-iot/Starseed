@@ -216,6 +216,25 @@ python -m starseed train --config configs/comet-2ada.toml --gpus 2
 - **Platform:** multi-card training is for Linux (it uses NVIDIA's NCCL library). The smoke test also checks it with two CPU processes.
 - **Out of memory:** with several cards, the batch size can't shrink by itself, so it stops with advice instead.
 
+## v0.6: Starseed's own page
+
+`starseed serve` also serves a web page on the same port, in the Stellar theme.
+
+| Tab | What's there |
+|---|---|
+| Overview | What's being served, the champion, Stella sync (with Sync now), what's running |
+| Ladder | Growth chart, every model's scores and samples, the champion rule, pruning |
+| Training | Start a run from `configs/` (polite by default), stop it, live loss chart and log |
+| Data | Prepared datasets, distillation progress, Write more, Export |
+| Chat | Talk to the champion or any model on the ladder, with how sure it was |
+| Settings | Nightly sync time, the ladder's exam, the judge |
+
+- **Server or PC, no screen needed:** `serve --network --key SECRET` makes the page reachable from your home network and Tailscale, at `http://SERVER:8093/`. Addresses from the open internet are always refused, even if a port is forwarded by mistake. Without `--network` it answers only the computer it runs on.
+- **The key:** the browser asks once. StellAI's Open Starseed button carries it, so that's one click.
+- **Started by StellAI (v0.60+):** StellAI starts it with `--network` and its own key, and passes its address and a dedicated key for Stella sync. Starseed saves those and **syncs every night** by itself (at 3:00 by default; change it in Settings).
+- **Before a model exists:** the page still works. Replies to StellAI start as soon as the ladder has a champion.
+- **Only Starseed's own commands run:** the page can start training (a config from `configs/`), distillation, export, sync and judging, nothing else.
+
 ## Roadmap
 
 - **v0.1 (done):** TinyStories (simple English)
@@ -223,4 +242,5 @@ python -m starseed train --config configs/comet-2ada.toml --gpus 2
 - **v0.3 (done):** general knowledge (FineWeb-Edu), distillation from Qwen, data mixes, starting from a checkpoint
 - **v0.4 (done):** chat training (SmolTalk, ShareGPT, Alpaca, Stella's chats), the chat command, tone training (SimPO/ORPO)
 - **v0.5 (done):** `serve` for StellAI's router (with a generation cache and confidence), multi-GPU training, the comet preset
-- **v0.6:** the graft track (a pruned small Qwen) racing the pure track on the ladder
+- **v0.6 (done):** the web page (network and Tailscale, key-protected), nightly sync built in
+- **v0.7:** the graft track (a pruned small Qwen) racing the pure track on the ladder

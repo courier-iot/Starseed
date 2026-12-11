@@ -1,5 +1,26 @@
 # Starseed changelog
 
+## 0.6.0
+
+**Added**
+- **Starseed's own web page** on `serve`'s port, in the Stellar theme:
+  - **Overview:** what's being served, the champion, sync and running jobs.
+  - **Ladder:** growth chart, scores, samples, champion rule and pruning.
+  - **Training:** start runs from `configs/`, stop them, with a live loss chart and log.
+  - **Data:** prepared datasets, plus distillation (write more, export).
+  - **Chat:** with any model on the ladder.
+  - **Settings:** sync time, the ladder's exam and the judge.
+- **`serve --network`:** reachable from your home network and Tailscale. The open internet is always refused. It needs a key, which the browser asks for once (or takes from StellAI's link).
+- **Nightly Stella sync built in:** at 3:00 by default. When StellAI starts Starseed, it passes its address and a dedicated key, which Starseed keeps.
+- v0.6 tests (who may connect, the page's API, jobs, the nightly sync).
+
+**Changed**
+- `serve` starts even before a model exists. The page works, and replies begin once the ladder has a champion (a newly trained one loads by itself).
+- Jobs started from the page can only be Starseed's own commands.
+
+**Removed**
+- Nothing.
+
 ## 0.5.0
 
 **Added**
