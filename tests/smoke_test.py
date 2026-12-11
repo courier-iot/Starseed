@@ -140,6 +140,37 @@ def main():
         assert rm["step"] == 8 and rm["loss"] < 6.0, rm
         print("mix + init-from: ok")
 
+        # v0.4: chat training (only her replies are learned), the chat command, tone training
+        from starseed.chatdata import prepare_chat
+        from starseed.tone import train_tone
+        chats = os.path.join(d, "chats.jsonl")
+        with open(chats, "w", encoding="utf-8") as f:
+            for i in range(300):
+                f.write(json.dumps({"messages": [{"role": "user", "content": "Tell me about the star."},
+                                                 {"role": "assistant", "content": "The star read a story."}]}) + "\n")
+        chat_dir = os.path.join(d, "chatdata")
+        prepare_chat(chat_dir, os.path.join(data, "tokenizer.json"), "file", chats)
+        csft = TrainConfig(data_dir=chat_dir, out_dir=os.path.join(d, "sft"), init_from=os.path.join(out, "ckpt.pt"),
+                           batch_size=4, accum=1, max_steps=10, warmup=2, eval_every=5, eval_batches=1,
+                           save_every=5, log_every=5, device="cpu", ladder=False, lr=3e-3)
+        rs = train(csft)
+        assert rs["step"] == 10 and 0 < rs["loss"] < 6.0, rs
+        res = subprocess.run([sys.executable, "-m", "starseed", "chat", "--checkpoint",
+                              os.path.join(d, "sft", "ckpt.pt"), "--once", "Tell me about the star.", "--device",
+                              "cpu", "--tokens", "20"], cwd=ROOT, capture_output=True, text=True)
+        assert res.returncode == 0 and "User:" not in res.stdout, res.stdout + res.stderr
+        print("chat:", res.stdout.strip()[:80])
+        pairs = os.path.join(d, "pairs.jsonl")
+        with open(pairs, "w", encoding="utf-8") as f:
+            for i in range(12):
+                f.write(json.dumps({"prompt": [{"role": "user", "content": f"Is the star bright {i}?"}],
+                                    "chosen": "Yes, the star grew brighter.", "rejected": "No."}) + "\n")
+        for method in ("simpo", "orpo"):
+            rt = train_tone(pairs, os.path.join(d, "sft", "ckpt.pt"), os.path.join(d, "tone-" + method), method,
+                            epochs=2, lr=1e-3, device="cpu")
+            assert os.path.isfile(rt["path"]) and rt["after"] >= rt["before"], rt
+        print("chat training, chat and tone: ok")
+
         # Parquet in, text out (sharing the first dataset's tokenizer)
         try:
             import pyarrow as pa

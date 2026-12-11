@@ -1,5 +1,24 @@
 # Starseed changelog
 
+## 0.4.0
+
+**Added**
+- **Chat training:** `prepare-chat` turns conversations into chat data that learns only from her replies (and where she stops), never from what the user typed.
+  - Formats: OpenAI/SmolTalk `messages`, ShareGPT, Alpaca and Stella's own export.
+  - Sources: JSON lines, JSON, Parquet or Hugging Face.
+  - Several short conversations are packed into one training window.
+- **Chat and text data mix:** chat data works with `train`, `--mix` and `--init-from` like any dataset, so chat data and text data can be mixed in one run.
+- **`chat`:** talk to Starseed in the terminal (or `--once`). The oldest turns drop off when the conversation outgrows her memory.
+- **`tone`:** learns her tone from your corrections in StellAI, using SimPO or ORPO (no second model in memory). It reports how often she prefers the answer you wanted, before and after, and `--ladder` scores the result.
+- `configs/stella-ada.toml` sets up the personality stage: 65% SmolTalk, 25% Stella's chats and 10% FineWeb-Edu, starting from the champion, in polite mode.
+- v0.4 tests, and a smoke test extended to chat training, the chat command and both tone methods.
+
+**Changed**
+- The loss is averaged only over the tokens she learns from. A window with nothing to learn counts as 0 instead of breaking training.
+
+**Removed**
+- Nothing.
+
 ## 0.3.0
 
 **Added**

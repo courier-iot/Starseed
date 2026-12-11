@@ -42,6 +42,7 @@ The first run downloads TinyStories (about 2 GB), trains the tokenizer, and enco
 ## Commands
 
 ```bash
+python -m starseed chat                              # talk to the champion
 python -m starseed sync                              # Stella's chats, from StellAI
 python -m starseed ladder show                       # how the models compare
 python -m starseed info                              # version, GPU, bf16 support
@@ -155,11 +156,44 @@ python -m starseed train --config configs/knowledge-ada.toml
 
 The ladder compares the TinyStories models and the knowledge models fairly, even though their tokenizers differ, because it scores in bits per byte. For a fair knowledge exam, start a second ladder on general text: `ladder init --ladder-dir ladder-knowledge --exam data/fineweb-edu/raw/val_split.txt`.
 
+## v0.4: chat, Stella's personality, her tone
+
+Starseed becomes a chat model with Stella's voice. It learns only from her replies, never from what the user typed.
+
+```bash
+# 1. Conversations, written with the knowledge model's tokenizer:
+python -m starseed prepare-chat --out data/smoltalk --source hf --dataset HuggingFaceTB/smoltalk \
+    --hf-config all --max-examples 200000 --tokenizer data/fineweb-edu/tokenizer.json
+python -m starseed sync
+python -m starseed prepare-chat --out data/stella-chat --source file --train-file data/stella/stella.txt \
+    --tokenizer data/fineweb-edu/tokenizer.json
+
+# 2. Chat training from the knowledge champion (configs/stella-ada.toml):
+python -m starseed train --config configs/stella-ada.toml
+
+# 3. Talk to her:
+python -m starseed chat --checkpoint runs/stella/best.pt
+
+# 4. Her tone, from your corrections in StellAI (the tone pairs that sync collects):
+python -m starseed tone --init-from runs/stella/best.pt --method simpo --ladder
+```
+
+- **`prepare-chat` formats:**
+  - OpenAI/SmolTalk `messages`
+  - ShareGPT `conversations`
+  - Alpaca `instruction`/`input`/`output`
+  - Stella's own text export
+
+  It reads JSON lines, JSON, Parquet or a Hugging Face dataset. Conversations go in as `User: …` / `Stella: …`, and only her replies (and where she stops) are learned.
+- **Chat data mixes with text data:** the config keeps 10% FineWeb-Edu, so the knowledge stage isn't forgotten.
+- **`chat`:** talk in the terminal (`/reset` starts over), or send one message with `--once "…"`.
+- **`tone`:** SimPO (the default) or ORPO. Neither needs a second copy of the model in memory, unlike DPO. A tenth of the pairs are held back, and it reports how often she prefers the answer you wanted, before and after. The result is `runs/tone/tone.pt`, and `--ladder` scores it too.
+
 ## Roadmap
 
 - **v0.1 (done):** TinyStories (simple English)
 - **v0.2 (done):** Stella sync, Parquet and Hugging Face datasets, the model ladder, idle-aware training, memory savers, config files
 - **v0.3 (done):** general knowledge (FineWeb-Edu), distillation from Qwen, data mixes, starting from a checkpoint
-- **v0.4:** chat training (SmolTalk, Alpaca/ShareGPT formats), Stella's personality, tone pairs (ORPO/SimPO)
+- **v0.4 (done):** chat training (SmolTalk, ShareGPT, Alpaca, Stella's chats), the chat command, tone training (SimPO/ORPO)
 - **v0.5:** multi-GPU training, and the router in StellAI
 - **v0.6:** the graft track (a pruned small Qwen) racing the pure track on the ladder

@@ -32,6 +32,9 @@ jobs:
       - name: v0.3 tests (distillation, shared tokenizer, data mixes)
         run: python tests/test_v03.py
 
+      - name: v0.4 tests (chat formats, chat data, tone pairs)
+        run: python tests/test_v04.py
+
       - name: Smoke test (prepare, train, resume, sample, ladder, Parquet)
         run: python tests/smoke_test.py
 

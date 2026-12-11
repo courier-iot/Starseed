@@ -245,7 +245,8 @@ class TokenMix:
         if len(fps) > 1:
             raise ValueError("every dataset in a mix needs the same tokenizer: prepare them with "
                              "--tokenizer <the same tokenizer.json>")
-        self.parts = [TokenData(os.path.join(d, f"{split}.bin")) for d, _ in parts]
+        from .chatdata import open_part
+        self.parts = [open_part(d, split) for d, _ in parts]        # text and chat datasets can be mixed
         total = sum(w for _, w in parts)
         self.probs = np.array([w / total for _, w in parts])
 

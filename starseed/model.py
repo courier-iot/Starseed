@@ -172,10 +172,14 @@ class Starseed(nn.Module):
                     total = total + torch.utils.checkpoint.checkpoint(self._chunk_loss, hc, tc, use_reentrant=False)
                 else:
                     total = total + self._chunk_loss(hc, tc)
-            return None, total if reduction == "sum" else total / tf.numel()
+            counted = (tf != -100).sum().clamp(min=1)        # chat data: the user's words aren't counted
+            return None, total if reduction == "sum" else total / counted
         logits = self.head(h)
-        loss = F.cross_entropy(logits.float().view(-1, logits.size(-1)), targets.view(-1), reduction=reduction)
-        return logits, loss
+        total = F.cross_entropy(logits.float().view(-1, logits.size(-1)), targets.view(-1), reduction="sum")
+        if reduction == "sum":
+            return logits, total
+        # a mean over the tokens that count (a window of only the user's words gives 0, not NaN)
+        return logits, total / (targets != -100).sum().clamp(min=1)
 
     @torch.no_grad()
     def generate(self, idx, max_new_tokens: int, temperature: float = 0.8,

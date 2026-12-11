@@ -161,6 +161,29 @@ def cmd_distill(a):
               "--tokenizer <your shared tokenizer.json>")
 
 
+def cmd_prepare_chat(a):
+    from .chatdata import prepare_chat
+    if not a.tokenizer:
+        sys.exit("give the tokenizer to use: --tokenizer data/fineweb-edu/tokenizer.json (the same as the model's)")
+    prepare_chat(a.out, a.tokenizer, a.source, a.train_file, a.dataset, a.hf_config, a.hf_split, a.hf_path,
+                 a.max_examples, a.assistant)
+
+
+def cmd_chat(a):
+    from .chat import Chatter, repl
+    repl(Chatter(a.checkpoint, a.tokenizer, a.device, a.assistant, a.temperature, a.top_k, a.tokens), a.once)
+
+
+def cmd_tone(a):
+    from .tone import train_tone
+    r = train_tone(a.pairs, a.init_from, a.out, a.method, a.epochs, a.lr, device=a.device, assistant=a.assistant)
+    if a.ladder:
+        from . import ladder
+        if ladder.ready():
+            e = ladder.add(r["path"], a.name or f"tone ({a.method})", a.device)
+            print(f"On the ladder: {e['bpb']:.4f} bits per byte" + ("  ★ new champion" if e["is_champion"] else ""))
+
+
 def cmd_info(a):
     print(f"Starseed v{__version__}")
     try:
@@ -289,6 +312,43 @@ def main(argv=None):
     s.add_argument("--pieces", default="data/distill/pieces.jsonl")
     s.add_argument("--out", default="data/distill/train.txt", help="(export) the text file to write")
     s.set_defaults(fn=cmd_distill)
+
+    s = sub.add_parser("prepare-chat", help="conversations -> chat training data (learns only her replies)")
+    s.add_argument("--out", required=True)
+    s.add_argument("--tokenizer", help="the tokenizer.json of the model you'll train (required)")
+    s.add_argument("--source", choices=["file", "hf"], default="file")
+    s.add_argument("--train-file", help=".jsonl / .json / .parquet (messages, ShareGPT, Alpaca) or Stella's .txt")
+    s.add_argument("--dataset", help="(hf) e.g. HuggingFaceTB/smoltalk")
+    s.add_argument("--hf-config", help="(hf) e.g. all")
+    s.add_argument("--hf-split", default="train")
+    s.add_argument("--hf-path")
+    s.add_argument("--max-examples", type=int, help="stop after this many conversations")
+    s.add_argument("--assistant", default="Stella", help="the name her replies are written under")
+    s.set_defaults(fn=cmd_prepare_chat)
+
+    s = sub.add_parser("chat", help="talk to Starseed")
+    s.add_argument("--checkpoint", default="ladder/champion/model.pt")
+    s.add_argument("--tokenizer")
+    s.add_argument("--once", help="send one message, print the reply, and stop")
+    s.add_argument("--assistant", default="Stella")
+    s.add_argument("--temperature", type=float, default=0.7)
+    s.add_argument("--top-k", type=int, default=40)
+    s.add_argument("--tokens", type=int, default=200, help="longest reply, in tokens")
+    s.add_argument("--device", default="auto")
+    s.set_defaults(fn=cmd_chat)
+
+    s = sub.add_parser("tone", help="teach her tone from your corrections (SimPO or ORPO)")
+    s.add_argument("--pairs", default="data/stella/pairs.jsonl")
+    s.add_argument("--init-from", default="ladder/champion/model.pt")
+    s.add_argument("--out", default="runs/tone")
+    s.add_argument("--method", choices=["simpo", "orpo"], default="simpo")
+    s.add_argument("--epochs", type=int, default=3)
+    s.add_argument("--lr", type=float, default=1e-5)
+    s.add_argument("--assistant", default="Stella")
+    s.add_argument("--device", default="auto")
+    s.add_argument("--name")
+    s.add_argument("--ladder", action="store_true", help="score the result on the ladder")
+    s.set_defaults(fn=cmd_tone)
 
     s = sub.add_parser("info", help="show version, GPU and presets")
     s.set_defaults(fn=cmd_info)

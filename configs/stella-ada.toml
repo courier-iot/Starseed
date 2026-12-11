@@ -1,0 +1,19 @@
+# Stage 3, chat and Stella's personality (v0.4), on the RTX 2000 Ada sharing the card with Stella.
+# Starts from the knowledge stage's champion; every dataset uses that model's tokenizer (see README).
+# Use: python -m starseed train --config configs/stella-ada.toml
+[train]
+init_from = "ladder/champion/model.pt"
+data_mix = [
+  "data/smoltalk:0.65",      # general conversations: how to be a helpful chat partner
+  "data/stella-chat:0.25",   # Stella's own chats: her voice
+  "data/fineweb-edu:0.10",   # a little of the knowledge stage, so it isn't forgotten
+]
+out_dir = "runs/stella"
+name = "stella chat (Ada)"
+batch_size = 16
+accum = 4
+max_steps = 4000
+lr = 1e-4
+warmup = 200
+loss_chunk = 4096
+polite = true

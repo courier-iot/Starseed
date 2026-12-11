@@ -10,7 +10,7 @@ from dataclasses import dataclass, asdict, field
 import numpy as np
 import torch
 
-from .data import TokenData, TokenMix, parse_mix
+from .data import TokenMix, parse_mix
 from .model import ModelConfig, Starseed, preset_config
 
 
@@ -112,7 +112,7 @@ def save_checkpoint(path: str, model, opt, scaler, step: int, mcfg: ModelConfig,
 
 
 @torch.no_grad()
-def evaluate(model, data: TokenData, bs: int, ctx: int, n: int, device, autocast, rng):
+def evaluate(model, data, bs: int, ctx: int, n: int, device, autocast, rng):
     model.eval()
     losses = []
     for _ in range(n):
@@ -137,9 +137,9 @@ def train(cfg: TrainConfig) -> dict:
         train_data, val_data = TokenMix(mix, "train"), TokenMix(mix, "val")
         print("Data mix: " + ", ".join(f"{d} {w / sum(x for _, x in mix):.0%}" for d, w in mix))
     else:
+        from .chatdata import open_part
         first = cfg.data_dir
-        train_data = TokenData(os.path.join(cfg.data_dir, "train.bin"))
-        val_data = TokenData(os.path.join(cfg.data_dir, "val.bin"))
+        train_data, val_data = open_part(cfg.data_dir, "train"), open_part(cfg.data_dir, "val")
     with open(os.path.join(first, "meta.json")) as f:
         meta = json.load(f)
 
