@@ -1,246 +1,182 @@
-# Starseed
+<div align="center">
 
-A small language model built from scratch: its own tokenizer, its own transformer, its own training loop. The long-term goal is a model personalized to its owner. It runs as the personality layer, with a larger local model behind it for heavy reasoning.
+# ✦ Starseed
 
-## What's in v0.1.0
+### Stella's own mind, grown from scratch on your own hardware.
 
-- **Tokenizer:** byte-level BPE written from scratch (`starseed/tokenizer.py`). It can encode any text, and the default vocabulary is 8,192 tokens.
-- **Model:** a decoder-only transformer with RoPE, RMSNorm, SwiGLU and tied embeddings (`starseed/model.py`).
-- **Presets:**
+Its own tokenizer, its own transformer, its own weights. Nothing borrowed, nothing rented.<br>
+It learns from your conversations with Stella, gets a little smarter every night, and grows with your hardware.
 
-  | Preset | Size | Use |
-  |---|---|---|
-  | spark | ~1.9M | Quick tests |
-  | ember | ~30M | TinyStories (stage 1) |
-  | nova | ~91M | Later stages |
-  | comet | ~320M | Two cards (16k vocab) |
+[![Build](https://github.com/courier-iot/Starseed/actions/workflows/build.yml/badge.svg)](https://github.com/courier-iot/Starseed/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/courier-iot/Starseed?label=release&color=7c5cff)](https://github.com/courier-iot/Starseed/releases)
 
-- **Training:**
-  - Picks the precision automatically: bf16 on Ampere and Ada cards (RTX A2000, RTX 2000 Ada, RTX 30xx/40xx), fp16 on Turing cards (RTX 2060, GTX 1650, T4), and fp32 on CPU.
-  - Resumes automatically, and checkpoints are written safely so a crash can't corrupt them.
-  - If the GPU runs out of memory, it halves the batch size automatically.
-  - Saves a separate best checkpoint based on validation loss.
-- **CI:** every push to `main` runs the tokenizer tests and a CPU smoke test. If they pass, it publishes a release named `vX.Y.Z`.
+**[Get started](#-get-started)** · **[What it does](#-what-starseed-does)** · **[How it works](#-how-it-works)** · **[Full guide](docs/guide.md)**
 
-## Setup
+</div>
 
-Linux (RTX 2060, or the server):
+---
 
-```bash
-scripts/setup_linux.sh
-scripts/train_linux.sh ember
-```
+## 🌱 What is Starseed?
 
-Windows (GTX 1650):
+> **You:** "Morning, Stella!"
+> **Stella** *(answered by Starseed)*: "Good morning! Clear skies on my end. What are we building today?"
 
-```bat
-scripts\setup_windows.bat
-scripts\train_windows.bat ember
-```
+Starseed is a language model you train **yourself, from nothing**. It starts as random numbers and learns language only from what you feed it: stories, educational text, text written for it by [StellAI](https://github.com/courier-iot/StellAI)'s bigger model, and your own conversations with Stella.
 
-The first run downloads TinyStories (about 2 GB), trains the tokenizer, and encodes the data. Later runs skip all of that. You can stop training at any time; running the script again resumes it.
+It's a **side-by application** to StellAI:
 
-## Commands
+- **StellAI works on its own,** and Starseed works on its own too.
+- **Together,** Starseed becomes Stella's **voice** (small talk, greetings, quick personal replies) while her main model (Qwen) stays her **brain** for tools, facts and code.
+- **Learning loop:** every night Starseed reads what Stella learned that day, and the next model it trains is a little more *her*.
 
-```bash
-python -m starseed chat                              # talk to the champion
-python -m starseed sync                              # Stella's chats, from StellAI
-python -m starseed ladder show                       # how the models compare
-python -m starseed info                              # version, GPU, bf16 support
-python -m starseed prepare --out data/tinystories    # or: --source file --train-file my.txt
-python -m starseed train --preset ember --steps 20000
-python -m starseed sample --checkpoint runs/ember/best.pt --prompt "Once upon a time"
-```
+**The honest version:**
 
-### Batch sizes for `--batch-size` (approximate)
+- **Better than GPT-2:** a model built from scratch on home hardware clearly beats GPT-2 and sounds like Stella.
+- **Not Qwen-level:** it won't reach Qwen. Training a model that size from scratch would take thousands of years on one card.
+- **That's why it's a hybrid:** Starseed is the part that's entirely yours, and Qwen covers the rest.
 
-| Card | Preset | Batch size |
-|---|---|---|
-| GTX 1650 (4 GB) | spark | 32 |
-| GTX 1650 (4 GB) | ember | 4–8 |
-| RTX 2060 (6 GB) | ember | 16 |
-| RTX 2000 Ada (16 GB) | ember | 32–48 |
-| RTX 2000 Ada (16 GB) | nova | 16 |
+## ✨ What Starseed does
 
-If a value is too high, Starseed lowers it automatically.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-## v0.2: Stella, big datasets, the ladder
+**🧬 Built from scratch**
+Its own byte-level BPE tokenizer and a modern transformer (RoPE, RMSNorm, SwiGLU) in four sizes, from a 2M test model to a 320M two-card model. It chooses bf16 or fp16 for your card, resumes after a stop and backs off when memory runs out.
 
-### Stella sync (no files to move)
+**📚 Learns real knowledge**
+It reads educational web text (FineWeb-Edu) straight from Hugging Face, one file at a time. Stella's Qwen also writes teaching text for it on 235 topics in five styles (distillation), so it learns from a smarter model while staying its own.
 
-Pull Stella's training set straight from your StellAI server (v0.57 or newer). The address is the same one you use for the web chat:
+**💬 Learns to talk like Stella**
+Chat training learns only from *her* replies, never your words, using SmolTalk, ShareGPT and Alpaca datasets plus Stella's own chats. Tone training (SimPO / ORPO) learns from every time you corrected her.
 
-```bash
-python -m starseed sync --hub http://SERVER:8092 --key YOUR_API_KEY --save   # first time
-python -m starseed sync                                                     # after that
-```
+**🪜 Keeps the best one**
+The **model ladder** gives every model the same exam, charts its growth and crowns a champion. Each model is kept, so you can always roll back. Stella's Qwen can grade quality and voice too.
 
-Each sync merges new chats into `data/stella/stella.txt`, and tone pairs into `data/stella/pairs.jsonl`, with no duplicates. Dated copies go in `data/stella/raw/`. To sync every night:
+</td>
+<td width="50%" valign="top">
 
-- Linux: add `0 3 * * * cd ~/Starseed && .venv/bin/python -m starseed sync` to `crontab -e`.
-- Windows: create a Task Scheduler task that runs `.venv\Scripts\python -m starseed sync` in the Starseed folder.
+**🤝 Lives beside Stella**
+`starseed serve` answers StellAI the same way her main model does, with a confidence score, so StellAI hands anything it's unsure of to Qwen. **Shadow mode** compares quietly first. **Router mode** lets it answer for real.
 
-### Big datasets (Parquet and Hugging Face)
+**🌙 Syncs every night**
+It pulls Stella's chats and corrections from StellAI with its own key, which can only read her training set. There are no files to move by hand.
 
-```bash
-# A Hugging Face dataset, downloaded one Parquet file at a time (each deleted after use):
-python -m starseed prepare --out data/fineweb-edu --source hf --dataset HuggingFaceFW/fineweb-edu \
-    --hf-path sample/10BT --max-mb 2000 --tokenizer data/tinystories/tokenizer.json
-# Parquet files you already have:
-python -m starseed prepare --out data/mine --source parquet --train-file "downloads/*.parquet" --text-column text
-```
+**🖥️ Its own page**
+A Stellar-themed web page for a server with no screen. It covers the ladder, live training with a loss chart, datasets, distillation and chat with any model. It's reachable from your own network and Tailscale only, behind a key.
 
-`--tokenizer` reuses an existing vocabulary so models stay comparable. Gated datasets need `HF_TOKEN` set. Check each dataset's licence before training on it.
+**🐢 Polite, and grows with you**
+It pauses training while Stella is using the graphics card, has memory savers for small cards, and trains on two cards at once (`--gpus 2`) when you add a second.
 
-### The model ladder
+</td>
+</tr>
+</table>
 
-Every model takes the same exam and the best one is kept as champion.
+## 🔒 Private by design
 
-```bash
-python -m starseed ladder init --exam data/tinystories/raw/val.txt   # once
-python -m starseed ladder show --samples 2                           # scores, growth, what each one writes
-python -m starseed ladder judge --url http://SERVER:8080             # optional: Stella's Qwen grades the samples
-```
+- **Everything stays home.** The datasets, your chats, the models and the training all live on your own disk.
+- **One narrow key.** The key StellAI gives Starseed can read her training export and nothing else. Remove it in StellAI's *Security and devices* and Starseed is cut off.
+- **Your network only.** Starseed's page refuses every address outside your home network and Tailscale, even if a port gets forwarded by mistake.
+- **Only its own commands.** The page can start training, distillation, sync and judging, nothing else.
+- **No Google services.** Only PyTorch, Hugging Face's open datasets and your own StellAI.
 
-- **Automatic scoring:** after `train`, the best checkpoint is scored and added by itself (skip it with `--no-ladder`).
-- **The score:** bits per byte, where lower is better. It's measured per byte of text, so models with different tokenizers compare fairly.
-- **The champion:** always sits at `ladder/champion/model.pt`. Older models stay in `ladder/models/` for rollback until you run `ladder prune --keep 5`.
-- **Choosing by the judge:** `ladder rule --by judge` makes the judge's grades pick the champion.
+## 🚀 Get started
 
-### Sharing the card with Stella, and saving memory
+### With StellAI (the easy way)
 
-| Option | What it does | Cost |
-|---|---|---|
-| `--polite` | Pauses training while something else (Stella answering) is using the GPU | Only waits when the card is busy |
-| `--grad-checkpoint` | Recomputes activations during backward instead of keeping them | About 30% slower, much less memory |
-| `--loss-chunk 2048` | Computes the loss in pieces, never holding all the scores at once | Small |
+Install Starseed **from StellAI** in one click. StellAI downloads the newest release, checks it, gives it its own Python and PyTorch, then connects and starts it. Pick whichever place is handy:
 
-### Run settings in a file
-
-`configs/` holds ready-made runs: `ember-2060.toml`, `nova-ada.toml` (polite, for the server) and `nova-1650.toml` (memory savers on). Run one with:
-
-```bash
-python -m starseed train --config configs/nova-ada.toml
-```
-
-Flags given on the command line win over the file. Each run also writes the exact settings it used to `run.json`.
-
-## v0.3: the knowledge stage
-
-Starseed learns general knowledge from educational web text, plus text Qwen writes for it (distillation).
-
-```bash
-# 1. Qwen writes teaching text (resumable: stop it any time and run it again; one request at a time):
-python -m starseed distill generate --url http://SERVER:8080 --n 20000
-python -m starseed distill export
-
-# 2. Educational web text. Its tokenizer becomes the shared one:
-python -m starseed prepare --out data/fineweb-edu --source hf --dataset HuggingFaceFW/fineweb-edu \
-    --hf-path sample/10BT --max-mb 3000 --vocab 16384
-
-# 3. Everything else uses the same tokenizer, so it can be mixed:
-python -m starseed prepare --out data/distill --source file --train-file data/distill/train.txt \
-    --tokenizer data/fineweb-edu/tokenizer.json
-python -m starseed sync
-python -m starseed prepare --out data/stella --source file --train-file data/stella/stella.txt \
-    --tokenizer data/fineweb-edu/tokenizer.json
-
-# 4. Train on the mix (configs/knowledge-ada.toml: 75% web, 22% Qwen, 3% Stella):
-python -m starseed train --config configs/knowledge-ada.toml
-```
-
-- **Distillation:** Qwen writes on about 235 topics in five styles (explanations, stories, Q&A, how-tos, Stella conversations). Use your own list with `--topics my_topics.txt`, or limit the styles with `--styles explain,qa`. Qwen's thinking blocks are removed automatically.
-- **Two kinds of distillation:** this is sequence-level ("Qwen writes, Starseed learns"). Token-level distillation would need the same tokenizer as Qwen, so it waits for the graft track.
-- **`--mix DIR:WEIGHT`:** trains on several prepared datasets at once (`data_mix` in a config file). Every part must share a tokenizer, and Starseed checks this.
-- **`--init-from CHECKPOINT`:** starts a new run from an earlier model's weights (same tokenizer), for example `--init-from ladder/champion/model.pt` to keep teaching the champion something new.
-- **`python -m starseed tokenizer FILE… --vocab 16384`:** trains one tokenizer from a sample of several files, when you'd rather not use FineWeb's.
-
-The ladder compares the TinyStories models and the knowledge models fairly, even though their tokenizers differ, because it scores in bits per byte. For a fair knowledge exam, start a second ladder on general text: `ladder init --ladder-dir ladder-knowledge --exam data/fineweb-edu/raw/val_split.txt`.
-
-## v0.4: chat, Stella's personality, her tone
-
-Starseed becomes a chat model with Stella's voice. It learns only from her replies, never from what the user typed.
-
-```bash
-# 1. Conversations, written with the knowledge model's tokenizer:
-python -m starseed prepare-chat --out data/smoltalk --source hf --dataset HuggingFaceTB/smoltalk \
-    --hf-config all --max-examples 200000 --tokenizer data/fineweb-edu/tokenizer.json
-python -m starseed sync
-python -m starseed prepare-chat --out data/stella-chat --source file --train-file data/stella/stella.txt \
-    --tokenizer data/fineweb-edu/tokenizer.json
-
-# 2. Chat training from the knowledge champion (configs/stella-ada.toml):
-python -m starseed train --config configs/stella-ada.toml
-
-# 3. Talk to her:
-python -m starseed chat --checkpoint runs/stella/best.pt
-
-# 4. Her tone, from your corrections in StellAI (the tone pairs that sync collects):
-python -m starseed tone --init-from runs/stella/best.pt --method simpo --ladder
-```
-
-- **`prepare-chat` formats:**
-  - OpenAI/SmolTalk `messages`
-  - ShareGPT `conversations`
-  - Alpaca `instruction`/`input`/`output`
-  - Stella's own text export
-
-  It reads JSON lines, JSON, Parquet or a Hugging Face dataset. Conversations go in as `User: …` / `Stella: …`, and only her replies (and where she stops) are learned.
-- **Chat data mixes with text data:** the config keeps 10% FineWeb-Edu, so the knowledge stage isn't forgotten.
-- **`chat`:** talk in the terminal (`/reset` starts over), or send one message with `--once "…"`.
-- **`tone`:** SimPO (the default) or ORPO. Neither needs a second copy of the model in memory, unlike DPO. A tenth of the pairs are held back, and it reports how often she prefers the answer you wanted, before and after. The result is `runs/tone/tone.pt`, and `--ladder` scores it too.
-
-## v0.5: living inside Stella, and two cards
-
-### Starseed as Stella's voice
-
-```bash
-python -m starseed serve      # the ladder's champion, on the CPU, at http://127.0.0.1:8093
-```
-
-- **How StellAI uses it:** StellAI v0.59+ talks to it the same way it talks to llama-server, so it can start it by itself. In Settings → Starseed, give it this folder, then pick Shadow (it answers quietly beside Qwen so you can compare) or Router (it answers what it's good at).
-- **Confidence:** every reply carries a confidence score (the average log-probability of the words she chose). StellAI hands anything she's unsure of to Qwen.
-- **A new champion loads by itself:** when the checkpoint changes, the next request picks it up with no restart.
-- **CPU by default:** a model this size answers in a second or two on the CPU, which leaves the graphics card to Qwen. Use `--device cuda` to run it on the card.
-- **Faster replies:** generation keeps a cache of what she has already read, so each new word costs one word's work instead of the whole conversation's.
-- **By hand:** `scripts/serve_linux.sh` and `scripts/serve_windows.bat`. Use `--host 0.0.0.0 --key SECRET` to let other computers reach it.
-
-### Two graphics cards
-
-```bash
-python -m starseed train --config configs/comet-2ada.toml --gpus 2
-```
-
-- **How it splits:** one training copy runs per card. Each trains on its own batches, and they average their gradients every step, so it's about 1.8× faster. Only the first copy logs, saves and scores on the ladder.
-- **comet (~320M) preset:** sized for two 16 GB cards, with the memory savers on.
-- **Platform:** multi-card training is for Linux (it uses NVIDIA's NCCL library). The smoke test also checks it with two CPU processes.
-- **Out of memory:** with several cards, the batch size can't shrink by itself, so it stops with advice instead.
-
-## v0.6: Starseed's own page
-
-`starseed serve` also serves a web page on the same port, in the Stellar theme.
-
-| Tab | What's there |
+| Where | How |
 |---|---|
-| Overview | What's being served, the champion, Stella sync (with Sync now), what's running |
-| Ladder | Growth chart, every model's scores and samples, the champion rule, pruning |
-| Training | Start a run from `configs/` (polite by default), stop it, live loss chart and log |
-| Data | Prepared datasets, distillation progress, Write more, Export |
-| Chat | Talk to the champion or any model on the ladder, with how sure it was |
-| Settings | Nightly sync time, the ladder's exam, the judge |
+| 🐧 Linux / 🖥️ Proxmox setup | Answer **yes** to "Also install Starseed?" |
+| 🪟 Windows installer | Tick **Extras → Also install Starseed** |
+| 🌐 StellAI's admin page | `http://SERVER:8092/admin` → **Install Starseed** |
+| 🪟🐧 The StellAI window | The **Starseed** button or row |
+| ⌨️ A terminal on the server | `sudo -u stellai bash ~stellai/llm/stellai-starseed.sh install` |
 
-- **Server or PC, no screen needed:** `serve --network --key SECRET` makes the page reachable from your home network and Tailscale, at `http://SERVER:8093/`. Addresses from the open internet are always refused, even if a port is forwarded by mistake. Without `--network` it answers only the computer it runs on.
-- **The key:** the browser asks once. StellAI's Open Starseed button carries it, so that's one click.
-- **Started by StellAI (v0.60+):** StellAI starts it with `--network` and its own key, and passes its address and a dedicated key for Stella sync. Starseed saves those and **syncs every night** by itself (at 3:00 by default; change it in Settings).
-- **Before a model exists:** the page still works. Replies to StellAI start as soon as the ladder has a champion.
-- **Only Starseed's own commands run:** the page can start training (a config from `configs/`), distillation, export, sync and judging, nothing else.
+It starts in **Shadow mode**, so Stella answers as usual while Starseed quietly practises. Open its page with **Open Starseed**.
 
-## Roadmap
+### On its own
 
-- **v0.1 (done):** TinyStories (simple English)
-- **v0.2 (done):** Stella sync, Parquet and Hugging Face datasets, the model ladder, idle-aware training, memory savers, config files
-- **v0.3 (done):** general knowledge (FineWeb-Edu), distillation from Qwen, data mixes, starting from a checkpoint
-- **v0.4 (done):** chat training (SmolTalk, ShareGPT, Alpaca, Stella's chats), the chat command, tone training (SimPO/ORPO)
-- **v0.5 (done):** `serve` for StellAI's router (with a generation cache and confidence), multi-GPU training, the comet preset
-- **v0.6 (done):** the web page (network and Tailscale, key-protected), nightly sync built in
-- **v0.7:** the graft track (a pruned small Qwen) racing the pure track on the ladder
+| Your computer | Do this |
+|---|---|
+| 🐧 Linux | `scripts/setup_linux.sh`, then `scripts/train_linux.sh ember` |
+| 🪟 Windows | `scripts\setup_windows.bat`, then `scripts\train_windows.bat ember` |
+
+### Your first model
+
+1. **Set the exam** (once): on its page, Settings → *The ladder's exam*, or `python -m starseed ladder init --exam data/tinystories/raw/val.txt`.
+2. **Train** a first model on TinyStories: Training → `ember-2060`, or `scripts/train_linux.sh ember`. When it finishes, it lands on the ladder by itself.
+3. **Talk to it** in the Chat tab, or with `python -m starseed chat`.
+4. **Grow it** through the [knowledge stage](docs/guide.md#the-knowledge-stage) and the [personality stage](docs/guide.md#chat-personality-and-tone).
+
+### 💪 What hardware do I need?
+
+| You have | Expect |
+|---|---|
+| GTX 1650 (4 GB) | Small models (spark, ember), and nova with the memory savers on. Slow, but it works |
+| RTX 2060 (6 GB) | ember on TinyStories comfortably: a first model in a night or two |
+| RTX 2000 Ada (16 GB) | nova (~91M) through the knowledge and personality stages, sharing the card politely with Stella |
+| Two 16 GB cards | comet (~320M), about 1.8× faster training (Linux) |
+| No graphics card | Serving and chatting work fine on the processor; training only the tiniest models |
+
+## 🧩 How it works
+
+```text
+   1. Stories          TinyStories                         ─┐
+   2. Knowledge        FineWeb-Edu  +  text Qwen writes     ├──► train ──► 🪜 the ladder ──► ★ champion
+   3. Chat & voice     SmolTalk     +  Stella's own chats   │                (same exam,        │
+   4. Tone             your corrections (SimPO / ORPO)     ─┘                 every model)      ▼
+                                                                                        starseed serve
+                         🌙 nightly sync  ◄── her chats & corrections ──┐                   │
+                                                                        │                   ▼
+   ┌──────────────────────────────────── StellAI ─────────────────────────────────────────────────┐
+   │  you ─► the router ─► small talk, greetings, quick replies ─► ✦ Starseed (her voice)         │
+   │                    └► tools, facts, code, photos, unsure  ─► Qwen (her brain)                 │
+   └───────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Each stage starts from the last stage's champion,** so the model keeps what it already knows.
+- **Bits per byte:** the ladder scores this way, so models with different vocabularies compare fairly.
+- **Shadow before Router:** Starseed only gets real conversations once you've seen in Shadow mode that it's ready.
+
+## 🗺️ Roadmap
+
+| | |
+|---|---|
+| ✅ v0.1 – v0.6 | From scratch, TinyStories, Stella sync, big datasets, the ladder, distillation, chat and tone, serving Stella, two cards, its own page |
+| 🔜 v0.7 | **The graft track:** a pruned small Qwen, retrained as Starseed, racing the pure from-scratch track on the ladder. The better one wins |
+| 🌌 Later | Starseed on the phone, offline |
+
+## 📚 Documentation
+
+| | |
+|---|---|
+| [Full guide](docs/guide.md) | Every command and stage, step by step |
+| [configs/](configs/) | Ready-made training runs for the 1650, the 2060, the RTX 2000 Ada and two cards |
+| [Changelog](CHANGELOG.md) | What changed in each version |
+| [StellAI's Starseed section](https://github.com/courier-iot/StellAI/blob/main/docs/guide.md#starseed-her-own-model) | Shadow, Router and the voice rewrite, from Stella's side |
+
+## 🧑‍💻 For developers
+
+```text
+starseed/   tokenizer · model · train · data · chat data · distill · ladder · serve + web page · sync · tone
+configs/    TOML training runs          scripts/   setup, train and serve, for Linux and Windows
+tests/      python tests/test_v0*.py (no PyTorch needed) · python tests/smoke_test.py (PyTorch, CPU)
+```
+
+- **CI:** GitHub Actions runs every test and a full CPU smoke test (training, resuming, the ladder, the cache, the server, two-process training, chat and tone) on each upload to `main`. It then publishes a release `vX.Y.Z` with the project attached.
+- **Commands:** `python -m starseed --help` lists everything, and each command has its own `--help`.
+
+## ⚖️ Data and credits
+
+- **Datasets:** check each one's licence before you train on it. TinyStories, FineWeb-Edu and SmolTalk are published openly on Hugging Face.
+- **Qwen's text:** distillation uses text from Stella's Qwen model, which uses the Apache 2.0 licence.
+
+Starseed stands on the shoulders of PyTorch, Hugging Face's open datasets, and ideas from Unsloth, Axolotl, LlamaFactory and torchtune. Thank you. 💜
+
+<div align="center">
+
+**Grown, not rented.** ✦
+
+</div>

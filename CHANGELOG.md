@@ -1,5 +1,13 @@
 # Starseed changelog
 
+## 0.6.1
+
+**Added**
+- **`docs/guide.md`:** the full step-by-step guide (every command and stage), organized by topic instead of by version.
+
+**Changed**
+- **New README** in StellAI's style: what Starseed is, what it does, private by design, one-click install from StellAI or by hand, a hardware table, a how-it-works diagram, the roadmap and the docs.
+
 ## 0.6.0
 
 **Added**
