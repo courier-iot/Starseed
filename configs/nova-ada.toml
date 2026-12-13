@@ -14,3 +14,4 @@ loss_chunk = 4096        # big vocab, shared card: compute the loss in pieces
 polite = true            # pause whenever Stella is using the card
 polite_every = 200
 polite_threshold = 30
+# v0.7: optimizer = "adamw8" (much less optimizer memory) or "muon" (faster learning per step)

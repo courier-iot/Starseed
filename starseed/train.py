@@ -10,9 +10,11 @@ from dataclasses import dataclass, asdict, field
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from .data import TokenMix, parse_mix
 from .model import ModelConfig, Starseed, preset_config
+from .optim import make_optimizer
 
 
 @dataclass
@@ -47,6 +49,12 @@ class TrainConfig:
     # v0.3
     data_mix: list = field(default_factory=list)   # ["data/fineweb-edu:0.7", "data/distill:0.3"]: overrides data_dir
     init_from: str = ""            # start from this checkpoint's weights (a new run, same tokenizer)
+    # v0.7
+    optimizer: str = "adamw"       # adamw | adamw8 (bitsandbytes, 8-bit, paged) | muon (+ AdamW for the rest)
+    muon_lr: float = 0.02          # Muon's own learning rate (it follows the same warmup and decay)
+    teacher: str = ""              # a bigger model with the same tokenizer to learn from as well (the graft track)
+    distill_weight: float = 0.5    # how much of the loss is matching the teacher (the rest is the text itself)
+    distill_temp: float = 1.0      # >1 softens both models' guesses before comparing them
 
 
 def load_config(path: str, **overrides) -> TrainConfig:
@@ -88,16 +96,30 @@ def lr_at(step: int, cfg: TrainConfig) -> float:
     return cfg.min_lr + 0.5 * (cfg.lr - cfg.min_lr) * (1 + math.cos(math.pi * p))
 
 
-def make_optimizer(model, cfg: TrainConfig, device: str):
-    decay = [p for n, p in model.named_parameters() if p.dim() >= 2]
-    no_decay = [p for n, p in model.named_parameters() if p.dim() < 2]
-    groups = [{"params": decay, "weight_decay": cfg.weight_decay},
-              {"params": no_decay, "weight_decay": 0.0}]
-    kwargs = {"fused": True} if device.startswith("cuda") else {}
-    try:
-        return torch.optim.AdamW(groups, lr=cfg.lr, betas=(0.9, 0.95), **kwargs)
-    except (TypeError, RuntimeError):
-        return torch.optim.AdamW(groups, lr=cfg.lr, betas=(0.9, 0.95))
+def distill_loss(student_logits, teacher_logits, targets, temp: float = 1.0):
+    """How far the student's guesses are from the teacher's (KL divergence), on the tokens that count. Softened by
+    temp and scaled back by temp^2, so its size doesn't depend on temp."""
+    keep = (targets != -100).view(-1)
+    s = student_logits.float().view(-1, student_logits.size(-1))[keep] / temp
+    t = teacher_logits.float().view(-1, teacher_logits.size(-1))[keep] / temp
+    if s.numel() == 0:
+        return student_logits.float().sum() * 0.0
+    kl = F.kl_div(F.log_softmax(s, -1), F.log_softmax(t, -1), log_target=True, reduction="batchmean")
+    return kl * temp * temp
+
+
+def load_teacher(path: str, vocab_size: int, device: str):
+    tk = torch.load(path, map_location="cpu", weights_only=False)
+    tcfg = ModelConfig.from_dict(tk["model_config"])
+    if tcfg.vocab_size != vocab_size:
+        raise ValueError(f"the teacher {path} uses a {tcfg.vocab_size}-token vocabulary, this run "
+                         f"{vocab_size}: they need the same tokenizer")
+    teacher = Starseed(tcfg)
+    teacher.load_state_dict(tk["model"])
+    teacher.to(device).eval()
+    for p in teacher.parameters():
+        p.requires_grad_(False)
+    return teacher
 
 
 def save_checkpoint(path: str, model, opt, scaler, step: int, mcfg: ModelConfig,
@@ -169,12 +191,12 @@ def train(cfg: TrainConfig) -> dict:
     ckpt = None
     if os.path.exists(ckpt_path) and not cfg.fresh:
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-        mcfg = ModelConfig(**ckpt["model_config"])
+        mcfg = ModelConfig.from_dict(ckpt["model_config"])
         say(f"Resuming from step {ckpt['step']}")
     elif cfg.init_from:
         init = torch.load(cfg.init_from, map_location="cpu", weights_only=False)
-        mcfg = ModelConfig(**init["model_config"])
-        if mcfg.vocab_size != meta["vocab_size"]:
+        mcfg = ModelConfig.from_dict(init["model_config"])
+        if mcfg.vocab_size < meta["vocab_size"]:      # (a grafted model may have a few spare rows)
             raise ValueError(f"{cfg.init_from} uses a {mcfg.vocab_size}-token vocabulary but this data uses "
                              f"{meta['vocab_size']}: prepare the data with that model's tokenizer.json")
         say(f"Starting from {cfg.init_from} (step {init.get('step')}); the preset is ignored")
@@ -188,6 +210,12 @@ def train(cfg: TrainConfig) -> dict:
     model.grad_checkpoint = cfg.grad_checkpoint
     model.loss_chunk = max(0, int(cfg.loss_chunk))
     opt = make_optimizer(model, cfg, device)
+    teacher = None
+    if cfg.teacher:
+        if cfg.loss_chunk:
+            raise ValueError("learning from a teacher needs the full predictions: turn loss_chunk off for this run")
+        teacher = load_teacher(cfg.teacher, mcfg.vocab_size, device)
+        say(f"Learning from {cfg.teacher} too ({teacher.num_params() / 1e6:.0f}M params, weight {cfg.distill_weight})")
     net = model
     if world > 1:
         from torch.nn.parallel import DistributedDataParallel as DDP
@@ -198,7 +226,11 @@ def train(cfg: TrainConfig) -> dict:
     batch_size, accum = cfg.batch_size, cfg.accum
     if ckpt is not None:
         model.load_state_dict(ckpt["model"])
-        opt.load_state_dict(ckpt["optimizer"])
+        saved_opt = (ckpt.get("train_config") or {}).get("optimizer", "adamw")
+        if saved_opt == (cfg.optimizer or "adamw"):
+            opt.load_state_dict(ckpt["optimizer"])
+        else:
+            say(f"The optimizer changed ({saved_opt} → {cfg.optimizer}): it starts fresh, the weights carry on")
         if scaler is not None and ckpt.get("scaler"):
             scaler.load_state_dict(ckpt["scaler"])
         step = ckpt["step"]
@@ -215,7 +247,8 @@ def train(cfg: TrainConfig) -> dict:
 
     ctx = mcfg.context
     extras = [x for x, on in (("grad checkpointing", cfg.grad_checkpoint), (f"loss chunks {cfg.loss_chunk}",
-              cfg.loss_chunk), ("polite", cfg.polite and device.startswith("cuda"))) if on]
+              cfg.loss_chunk), ("polite", cfg.polite and device.startswith("cuda")),
+              (cfg.optimizer, cfg.optimizer != "adamw"), ("with a teacher", teacher is not None)) if on]
     if world > 1:
         extras.append(f"{world} {'GPUs' if device.startswith('cuda') else 'processes'}")
     say(f"Starseed | {model.num_params() / 1e6:.1f}M params | device {device} | {dtype} | "
@@ -233,7 +266,7 @@ def train(cfg: TrainConfig) -> dict:
     while step < cfg.max_steps:
         lr = lr_at(step, cfg)
         for g in opt.param_groups:
-            g["lr"] = lr
+            g["lr"] = lr * g.get("lr_mult", 1.0)
         try:
             opt.zero_grad(set_to_none=True)
             total = 0.0
@@ -244,7 +277,14 @@ def train(cfg: TrainConfig) -> dict:
                 sync = net.no_sync() if world > 1 and micro < accum - 1 else contextlib.nullcontext()
                 with sync:
                     with autocast():
-                        _, loss = net(x, y)
+                        if teacher is None:
+                            _, loss = net(x, y)
+                        else:
+                            logits, ce = net(x, y)
+                            with torch.no_grad():
+                                t_logits, _ = teacher(x)
+                            loss = ((1 - cfg.distill_weight) * ce +
+                                    cfg.distill_weight * distill_loss(logits, t_logits, y, cfg.distill_temp))
                     loss = loss / accum
                     total += loss.item()
                     (scaler.scale(loss) if scaler else loss).backward()

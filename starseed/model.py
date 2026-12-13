@@ -19,6 +19,20 @@ class ModelConfig:
     context: int = 512
     rope_base: float = 10000.0
     dropout: float = 0.0
+    # v0.7 (the graft track: models that started as someone else's, like SmolLM2). 0 = Starseed's own defaults.
+    n_kv_heads: int = 0           # grouped keys/values: fewer key/value heads than query heads
+    ffn_hidden: int = 0           # the feed-forward width (0: about 8/3 of d_model)
+    norm_eps: float = 1e-6
+
+    @property
+    def kv_heads(self) -> int:
+        return self.n_kv_heads or self.n_heads
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "ModelConfig":
+        """A config saved by any version (unknown keys from a newer one are ignored)."""
+        known = set(cls.__dataclass_fields__)
+        return cls(**{k: v for k, v in d.items() if k in known})
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -69,19 +83,20 @@ def apply_rope(x, cos, sin):
 class Attention(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
-        self.n_heads = cfg.n_heads
+        self.n_heads, self.n_kv = cfg.n_heads, cfg.kv_heads
         self.head_dim = cfg.d_model // cfg.n_heads
-        self.qkv = nn.Linear(cfg.d_model, 3 * cfg.d_model, bias=False)
+        self.kv_dim = self.n_kv * self.head_dim
+        self.qkv = nn.Linear(cfg.d_model, cfg.d_model + 2 * self.kv_dim, bias=False)
         self.proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
         self.dropout = cfg.dropout
 
     def forward(self, x, cos, sin, cache=None):
         """cache: a dict this layer keeps its keys and values in while generating (None when training)."""
         B, T, C = x.shape
-        q, k, v = self.qkv(x).split(C, dim=2)
+        q, k, v = self.qkv(x).split((C, self.kv_dim, self.kv_dim), dim=2)
         q = q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
-        k = k.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
-        v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        k = k.view(B, T, self.n_kv, self.head_dim).transpose(1, 2)
+        v = v.view(B, T, self.n_kv, self.head_dim).transpose(1, 2)
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
         causal = True
         if cache is not None:
@@ -90,6 +105,9 @@ class Attention(nn.Module):
                 v = torch.cat((cache["v"], v), dim=2)
                 causal = T > 1          # one new token may look at everything before it
             cache["k"], cache["v"] = k, v
+        if self.n_kv != self.n_heads:     # grouped: each key/value head serves several query heads
+            k = k.repeat_interleave(self.n_heads // self.n_kv, dim=1)
+            v = v.repeat_interleave(self.n_heads // self.n_kv, dim=1)
         if causal and k.shape[2] != T:  # several new tokens after a cache: an explicit causal mask
             L = k.shape[2]
             mask = torch.ones(T, L, dtype=torch.bool, device=x.device).tril(L - T)
@@ -103,8 +121,7 @@ class Attention(nn.Module):
 class SwiGLU(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
-        hidden = int(8 * cfg.d_model / 3)
-        hidden = 64 * ((hidden + 63) // 64)
+        hidden = cfg.ffn_hidden or 64 * ((int(8 * cfg.d_model / 3) + 63) // 64)
         self.w1 = nn.Linear(cfg.d_model, hidden, bias=False)
         self.w3 = nn.Linear(cfg.d_model, hidden, bias=False)
         self.w2 = nn.Linear(hidden, cfg.d_model, bias=False)
@@ -116,9 +133,9 @@ class SwiGLU(nn.Module):
 class Block(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
-        self.n1 = RMSNorm(cfg.d_model)
+        self.n1 = RMSNorm(cfg.d_model, cfg.norm_eps)
         self.attn = Attention(cfg)
-        self.n2 = RMSNorm(cfg.d_model)
+        self.n2 = RMSNorm(cfg.d_model, cfg.norm_eps)
         self.mlp = SwiGLU(cfg)
 
     def forward(self, x, cos, sin, cache=None):
@@ -130,10 +147,11 @@ class Starseed(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
         assert cfg.d_model % cfg.n_heads == 0, "d_model must divide evenly by n_heads"
+        assert cfg.n_heads % cfg.kv_heads == 0, "n_heads must divide evenly by n_kv_heads"
         self.cfg = cfg
         self.embed = nn.Embedding(cfg.vocab_size, cfg.d_model)
         self.blocks = nn.ModuleList(Block(cfg) for _ in range(cfg.n_layers))
-        self.norm = RMSNorm(cfg.d_model)
+        self.norm = RMSNorm(cfg.d_model, cfg.norm_eps)
         self.head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
         self.head.weight = self.embed.weight  # tied embeddings
         cos, sin = rope_tables(cfg.d_model // cfg.n_heads, cfg.context, cfg.rope_base)

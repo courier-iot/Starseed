@@ -10,6 +10,7 @@ Everything Starseed does, step by step. The [README](../README.md) is the short 
 - [Chat, personality and tone](#chat-personality-and-tone)
 - [Serving Stella, and two graphics cards](#serving-stella-and-two-graphics-cards)
 - [Starseed's own page](#starseeds-own-page)
+- [Faster learning, the multiple-choice exam and the graft track](#faster-learning-the-multiple-choice-exam-and-the-graft-track)
 
 ## The basics: tokenizer, model, training
 
@@ -243,3 +244,40 @@ python -m starseed train --config configs/comet-2ada.toml --gpus 2
 - **Started by StellAI (v0.60+):** StellAI starts it with `--network` and its own key, and passes its address and a dedicated key for Stella sync. Starseed saves those and **syncs every night** by itself (at 3:00 by default; change it in Settings).
 - **Before a model exists:** the page still works. Replies to StellAI start as soon as the ladder has a champion.
 - **Only Starseed's own commands run:** the page can start training (a config from `configs/`), distillation, export, sync and judging, nothing else.
+
+## Faster learning, the multiple-choice exam and the graft track
+
+**Optimizers** (`--optimizer`, or `optimizer = "..."` in a config):
+
+- `adamw`: the default, as before.
+- `adamw8`: bitsandbytes' paged 8-bit AdamW. The optimizer's memory takes about a quarter of the room, and it's paged out to RAM when the card is full. Good for the GTX 1650 and the 2060, or for leaving Stella more of a shared card.
+- `muon`: Muon for the big matrices inside the blocks, AdamW for the rest. Each update is made "orthogonal" (every direction moves by a similar amount), which learns noticeably more per step on small transformers. It has its own learning rate (`--muon-lr`, default 0.02) that follows the same warmup and decay. Our own implementation of the published method (Keller Jordan's Muon, as used in nanochat).
+- Switching optimizer on a run that's resuming keeps the weights and starts the optimizer fresh (it says so).
+
+**The multiple-choice exam** (the ladder's `core` score, in the spirit of nanochat's CORE):
+
+```bash
+python -m starseed ladder tasks                       # fetch HellaSwag, ARC-Easy and OpenBookQA (300 questions each)
+python -m starseed ladder tasks --add my-questions.jsonl   # or your own: {"context", "choices": [...], "answer": 0}
+python -m starseed ladder rule --by core              # optional: let it choose the champion
+```
+
+- Every model added to the ladder from then on is asked the same questions. Each answer is scored by how likely the model finds it (per token, so long answers aren't punished), and its pick is the likeliest.
+- **core** is accuracy above chance averaged over the tasks: 0 is guessing, 1 is all right. Small models sit near 0 for a long time, so any rise is real. It shows beside bits per byte in `ladder show`, the export and the web page. Also on the page: Settings → *Multiple-choice exam*.
+
+**The graft track:** start from a small open model instead of from nothing, cut it down, and retrain it as Starseed. It races the from-scratch models on the same ladder.
+
+```bash
+python -m starseed graft fetch HuggingFaceTB/SmolLM2-360M          # graft/smollm2-360m/: teacher.pt, tokenizer.json
+python -m starseed prepare --source hf --hf-dataset HuggingFaceFW/fineweb-edu --hf-path sample/10BT \
+    --tokenizer graft/smollm2-360m/tokenizer.json --out data/graft-edu --max-mb 2000
+python -m starseed graft prune graft/smollm2-360m --calib data/graft-edu --layers 24 --ffn 0.6
+python -m starseed train --config configs/graft-ada.toml
+```
+
+- **fetch** downloads the model and turns it into a Starseed checkpoint (same layers: rotary positions, RMSNorm, SwiGLU, tied embeddings, plus grouped key/value heads, new in 0.7). It fits Llama-style models with tied embeddings, no biases and at most 65,535 words in the vocabulary: SmolLM2 135M, 360M and 1.7B (Apache 2.0).
+- **prune** measures on a few batches of your data how much each layer changes what passes through it, and how active each feed-forward channel is. It keeps the layers that matter most and the most active share of channels (NVIDIA's Minitron recipe, our own code). `graft/<model>/prune.json` says what was kept.
+- **train** starts from the cut model (`init_from = start.pt`) and also learns from the uncut original (`teacher = teacher.pt`, `distill_weight = 0.5`): half from the text, half from matching the original's guesses. That recovers most of what the cut lost. `--teacher` works for any two models with the same tokenizer.
+- A grafted model **keeps its source's tokenizer and licence** (it says so in `graft/<model>/SOURCE.txt`); the from-scratch track stays entirely yours. Data for it must be prepared with its `tokenizer.json`, and every other command (chat, serve, the ladder, tone) works with it unchanged.
+- From the web page: Settings → *Graft track* fetches SmolLM2 135M or 360M and cuts it down; Training runs `graft-ada`.
+

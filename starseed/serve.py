@@ -50,7 +50,7 @@ class Brain:
         self.torch = torch
         mtime = os.path.getmtime(self.checkpoint)
         ck = torch.load(self.checkpoint, map_location="cpu", weights_only=False)
-        model = Starseed(ModelConfig(**ck["model_config"]))
+        model = Starseed(ModelConfig.from_dict(ck["model_config"]))
         model.load_state_dict(ck["model"])
         device = pick_device(self.device_name)
         model.to(device).eval()
@@ -161,18 +161,20 @@ def make_handler(brain: Brain, key: str = "", jobs=None, brains=None):
             if path == "/api/overview":
                 from .distill import status as distill_status
                 from .sync import load_hub
+                from . import tasks as mc_tasks
                 st = ladder.load() if ladder.ready() else None
                 champ = next((e for e in st["entries"] if e["id"] == st.get("champion")), None) if st else None
                 return self._send(200, {
                     "version": __version__, "model": brain.info if brain.model is not None else None,
                     "ladder": {"ready": ladder.ready(), "models": len(st["entries"]) if st else 0,
                                "by": st.get("by", "bpb") if st else "bpb",
-                               "champion": {k: champ[k] for k in ("id", "name", "bpb", "judge", "added", "params")}
+                               "champion": {k: champ.get(k) for k in ("id", "name", "bpb", "judge", "core", "added", "params")}
                                if champ else None},
                     "sync": {"hub": load_hub().get("hub", ""), "last": web.last_sync()},
                     "settings": web.load_settings(), "jobs": jobs.list() if jobs else [],
                     "configs": jobs.configs() if jobs else [], "data": web.datasets(),
-                    "exams": web.exam_candidates(),
+                    "exams": web.exam_candidates(), "grafts": web.grafts(), "graft_sources": web.GRAFT_SOURCES,
+                    "tasks": {k: len(v) for k, v in mc_tasks.load_tasks(ladder.LADDER_DIR).items()},
                     "distill": distill_status()})
             if path == "/api/ladder":
                 return self._send(200, ladder.load() if ladder.ready() else {"entries": [], "champion": None})

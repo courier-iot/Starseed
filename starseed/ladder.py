@@ -10,8 +10,11 @@ Scores:
     counted per byte of text, not per token, so models with different tokenizers are compared fairly.
   · samples: what it writes for the same fixed prompts, kept so you can read how it changed.
   · judge (optional): a bigger model on your server grades the samples 1-10 for quality and for sounding like Stella.
+  · core (v0.7, once `ladder tasks` has fetched them): multiple-choice questions (HellaSwag, ARC, OpenBookQA, or your
+    own), scored from 0 = guessing to 1 = all right. Higher is better. See starseed/tasks.py.
 
-The champion is the model with the lowest bpb (or the best judge score with --by judge). Every model added is kept
+The champion is the model with the lowest bpb (or the best judge score with --by judge, or the best core score with
+--by core). Every model added is kept
 under ladder/models/ until you prune it, so you can always roll back.
 """
 from __future__ import annotations
@@ -97,7 +100,7 @@ def score_checkpoint(ckpt_path: str, device: str = "auto", max_new_tokens: int =
     from .train import pick_device
     device = pick_device(device)
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    mcfg = ModelConfig(**ck["model_config"])
+    mcfg = ModelConfig.from_dict(ck["model_config"])
     model = Starseed(mcfg)
     model.load_state_dict(ck["model"])
     model.to(device).eval()
@@ -126,7 +129,10 @@ def score_checkpoint(ckpt_path: str, device: str = "auto", max_new_tokens: int =
         out = model.generate(torch.tensor([start], device=device), max_new_tokens, temperature=0.7, top_k=40,
                              stop_id=tok.eot_id)
         samples.append({"prompt": p, "text": tok.decode(out[0].tolist()[len(start):]).replace("<|endoftext|>", "")})
-    return {"bpb": round(bpb, 4), "exam_tokens": counted, "params": sum(p.numel() for p in model.parameters()),
+    from . import tasks as mc
+    qs = mc.load_tasks(LADDER_DIR)
+    core = mc.score(model, tok, qs, device) if qs else {"core": None, "tasks": {}}
+    return {"bpb": round(bpb, 4), "core": core["core"], "tasks": core["tasks"], "exam_tokens": counted, "params": sum(p.numel() for p in model.parameters()),
             "context": ctx, "step": ck.get("step"), "samples": samples}
 
 
@@ -137,6 +143,10 @@ def _champion(entries: list[dict], by: str) -> str | None:
         judged = [e for e in entries if e.get("judge") is not None]
         if judged:
             return max(judged, key=lambda e: (e["judge"], -e["bpb"]))["id"]
+    if by == "core":
+        asked = [e for e in entries if e.get("core") is not None]
+        if asked:
+            return max(asked, key=lambda e: (e["core"], -e["bpb"]))["id"]
     return min(entries, key=lambda e: e["bpb"])["id"]
 
 
@@ -156,6 +166,7 @@ def add(ckpt_path: str, name: str = "", device: str = "auto", score: dict | None
     entry = {"id": eid, "name": name or os.path.basename(os.path.dirname(os.path.abspath(ckpt_path))),
              "source": os.path.abspath(ckpt_path), "added": time.strftime("%Y-%m-%d %H:%M"),
              "bpb": score["bpb"], "params": score["params"], "step": score.get("step"), "judge": None,
+             "core": score.get("core"), "tasks": score.get("tasks") or {},
              "samples": score["samples"]}
     state["entries"].append(entry)
     before = state.get("champion")
@@ -184,8 +195,8 @@ def _write_champion(state: dict) -> None:
 
 
 def set_rule(by: str) -> dict:
-    if by not in ("bpb", "judge"):
-        raise ValueError("the champion rule is bpb or judge")
+    if by not in ("bpb", "judge", "core"):
+        raise ValueError("the champion rule is bpb, judge or core")
     state = load()
     state["by"] = by
     state["champion"] = _champion(state["entries"], by)
@@ -260,16 +271,18 @@ def table(state: dict | None = None) -> str:
         return "The ladder is empty. Add a model: python -m starseed ladder add runs/ember/best.pt"
     worst = max(e["bpb"] for e in rows)
     best = min(e["bpb"] for e in rows)
-    out = [f"{'':2}{'added':16}  {'name':22} {'params':>8} {'bpb':>7} {'judge':>6}  growth",
-           "-" * 80]
+    out = [f"{'':2}{'added':16}  {'name':22} {'params':>8} {'bpb':>7} {'core':>6} {'judge':>6}  growth",
+           "-" * 87]
     for e in rows:
         span = max(1e-9, worst - best)
         bar = "#" * (1 + round(19 * (e["bpb"] - best) / span)) if span > 1e-9 else "#"
         mark = "★ " if e["id"] == state.get("champion") else "  "
         judge_s = f"{e['judge']:.1f}" if e.get("judge") is not None else "-"
+        core_s = f"{e['core']:.3f}" if e.get("core") is not None else "-"
         out.append(f"{mark}{e['added']:16}  {e['name'][:22]:22} {e['params'] / 1e6:7.1f}M {e['bpb']:7.4f} "
-                   f"{judge_s:>6}  {bar}")
+                   f"{core_s:>6} {judge_s:>6}  {bar}")
     out.append("")
-    out.append(f"★ champion ({'lowest bpb' if state.get('by', 'bpb') == 'bpb' else 'best judge score'}): "
+    rule = {"bpb": "lowest bpb", "judge": "best judge score", "core": "best core score"}[state.get("by", "bpb")]
+    out.append(f"★ champion ({rule}): "
                f"ladder/champion/model.pt")
     return "\n".join(out)

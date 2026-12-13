@@ -62,7 +62,7 @@ def train_tone(pairs_path: str, init_from: str, out_dir: str, method: str = "sim
     dtype = pick_dtype("auto", device)
     amp = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(dtype)
     ck = torch.load(init_from, map_location="cpu", weights_only=False)
-    model = Starseed(ModelConfig(**ck["model_config"]))
+    model = Starseed(ModelConfig.from_dict(ck["model_config"]))
     model.load_state_dict(ck["model"])
     model.to(device)
     tok_src = os.path.join(os.path.dirname(init_from), "tokenizer.json")

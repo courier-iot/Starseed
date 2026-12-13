@@ -1,5 +1,23 @@
 # Starseed changelog
 
+## 0.7.0
+
+**Added**
+- **The graft track:** `starseed graft fetch` turns a small open Llama-style model (SmolLM2 135M/360M/1.7B) into a Starseed checkpoint, and `graft prune` cuts it down by measured importance (layers that change least, quietest feed-forward channels; Minitron-style, our own code). `configs/graft-ada.toml` retrains it as Starseed.
+- **Learning from a teacher:** `--teacher` (and `distill_weight`, `distill_temp`) adds matching a bigger model's guesses to the loss, for any two models with the same tokenizer.
+- **Optimizers:** `--optimizer muon` (Muon for the block matrices + AdamW for the rest, with its own `--muon-lr`) and `--optimizer adamw8` (bitsandbytes' paged 8-bit AdamW).
+- **Multiple-choice exam:** `ladder tasks` fetches HellaSwag, ARC and OpenBookQA questions (or `--add` your own); every model added gets a `core` score (0 = guessing, 1 = all right), and `ladder rule --by core` can choose the champion by it.
+- **Grouped key/value heads** and configurable feed-forward width in the model (needed by the graft track).
+- **Hugging Face tokenizers** load behind the same interface (`tokenizers` library), so a grafted model keeps its own.
+- The web page: Settings → *Multiple-choice exam* and *Graft track* (fetch, cut down); new jobs, still only fixed commands.
+- v0.7 tests, and smoke checks: Muon learns, the 8-bit optimizer, the teacher, pruning, the exam, and a tiny Transformers Llama model giving the same predictions once converted.
+
+**Changed**
+- Saved model settings load tolerantly (`ModelConfig.from_dict`), so newer settings never break older code paths.
+- A grafted model may have a few spare vocabulary rows beyond its tokenizer.
+- Config files mention the new optimizer choices; `requirements.txt` adds `tokenizers` and `bitsandbytes`.
+- GitHub Actions: checkout v5 and setup-python v6 (Node 24).
+
 ## 0.6.1
 
 **Added**

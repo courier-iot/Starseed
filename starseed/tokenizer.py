@@ -156,6 +156,67 @@ class Tokenizer:
 
     @classmethod
     def load(cls, path: str) -> "Tokenizer":
+        """Starseed's own tokenizer, or (v0.7) a Hugging Face tokenizer.json: a model on the graft track keeps the
+        tokenizer it was born with."""
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
+        if d.get("type") != "starseed-bpe" and isinstance(d.get("model"), dict):
+            return HFTokenizer(path)
         return cls([tuple(m) for m in d["merges"]], d.get("special"))
+
+
+END_NAMES = (EOT, "</s>", "<|im_end|>", "<eos>", "<|end_of_text|>")
+
+
+class HFTokenizer:
+    """A Hugging Face tokenizer.json behind the same small interface as Starseed's own (encode, decode, vocab_size,
+    eot_id, save). Needs the `tokenizers` library (Apache-2.0). Text is split on Starseed's end-of-text marker the same
+    way, so every dataset, chat format and the ladder work unchanged."""
+
+    def __init__(self, path: str):
+        try:
+            from tokenizers import Tokenizer as _HF
+        except ImportError as e:
+            raise SystemExit("this model uses a Hugging Face tokenizer: pip install tokenizers") from e
+        self.path = path
+        self._t = _HF.from_file(path)
+        vocab = self._t.get_vocab(with_added_tokens=True)
+        self._size = max(vocab.values()) + 1
+        self._eot = next((vocab[n] for n in END_NAMES if n in vocab), None)
+        if self._eot is None:
+            raise ValueError(f"{path} has no end-of-text token ({', '.join(END_NAMES)})")
+        self.special_inv = {self._eot: EOT}
+
+    @property
+    def vocab_size(self) -> int:
+        return self._size
+
+    @property
+    def eot_id(self) -> int:
+        return self._eot
+
+    def encode(self, text: str, allow_special: bool = True) -> list[int]:
+        out: list[int] = []
+        for n, part in enumerate(text.split(EOT) if allow_special else [text]):
+            if n > 0:
+                out.append(self._eot)
+            if part:
+                out.extend(self._t.encode(part, add_special_tokens=False).ids)
+        return out
+
+    def decode(self, ids: list[int]) -> str:
+        pieces, run = [], []
+        for i in ids:
+            if i == self._eot:
+                pieces += [self._t.decode(run, skip_special_tokens=False), EOT]
+                run = []
+            else:
+                run.append(int(i))
+        pieces.append(self._t.decode(run, skip_special_tokens=False))
+        return "".join(pieces)
+
+    def save(self, path: str) -> None:
+        import os
+        import shutil
+        if os.path.abspath(path) != os.path.abspath(self.path):
+            shutil.copy(self.path, path)

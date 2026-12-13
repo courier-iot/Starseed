@@ -16,7 +16,7 @@ class Chatter:
         self.torch = torch
         self.device = pick_device(device)
         ck = torch.load(checkpoint, map_location="cpu", weights_only=False)
-        self.model = Starseed(ModelConfig(**ck["model_config"]))
+        self.model = Starseed(ModelConfig.from_dict(ck["model_config"]))
         self.model.load_state_dict(ck["model"])
         self.model.to(self.device).eval()
         self.tok = Tokenizer.load(tokenizer or os.path.join(os.path.dirname(checkpoint), "tokenizer.json"))

@@ -24,7 +24,8 @@ TRAIN_FLAGS = {
     "steps": "max_steps", "lr": "lr", "warmup": "warmup", "eval_every": "eval_every", "save_every": "save_every",
     "log_every": "log_every", "device": "device", "dtype": "dtype", "loss_chunk": "loss_chunk",
     "polite_every": "polite_every", "polite_threshold": "polite_threshold", "name": "name",
-    "init_from": "init_from", "mix": "data_mix",
+    "init_from": "init_from", "mix": "data_mix", "optimizer": "optimizer", "muon_lr": "muon_lr",
+    "teacher": "teacher", "distill_weight": "distill_weight",
 }
 
 
@@ -79,7 +80,7 @@ def cmd_sample(a):
     from .train import pick_device
     device = pick_device(a.device)
     ck = torch.load(a.checkpoint, map_location="cpu", weights_only=False)
-    model = Starseed(ModelConfig(**ck["model_config"]))
+    model = Starseed(ModelConfig.from_dict(ck["model_config"]))
     model.load_state_dict(ck["model"])
     model.to(device).eval()
     tok_path = a.tokenizer or os.path.join(os.path.dirname(a.checkpoint), "tokenizer.json")
@@ -139,16 +140,29 @@ def cmd_ladder(a):
         print(ladder.table())
     elif a.action == "rule":
         st = ladder.set_rule(a.by)
-        print(f"The champion is now chosen by {'lowest bits per byte' if a.by == 'bpb' else 'best judge score'}.")
+        print("The champion is now chosen by " + {"bpb": "lowest bits per byte", "judge": "best judge score",
+                                                 "core": "best core score (multiple choice)"}[a.by] + ".")
         print(ladder.table(st))
+    elif a.action == "tasks":
+        from . import tasks
+        if a.add:
+            r = tasks.add_own(a.add, ladder.LADDER_DIR)
+            print(f"Added {r['task']}: {r['questions']} questions.")
+        else:
+            names = [t.strip() for t in (a.tasks or ",".join(tasks.DEFAULT_TASKS)).split(",") if t.strip()]
+            tasks.fetch(names, a.per_task, ladder.LADDER_DIR)
+        have = tasks.load_tasks(ladder.LADDER_DIR)
+        print(f"The ladder asks {sum(len(v) for v in have.values())} questions from: {', '.join(have)}. "
+              "Models added from now on get a core score; `ladder add` an older one again to score it.")
     elif a.action == "prune":
         removed = ladder.prune(a.keep)
         print(f"Removed {len(removed)} model(s); kept the best {a.keep} and the champion.")
     elif a.action == "export":
         st = ladder.load()
-        print("added,name,params,bpb,judge,champion")
+        print("added,name,params,bpb,core,judge,champion")
         for e in st["entries"]:
             print(f"{e['added']},{json.dumps(e['name'])},{e['params']},{e['bpb']},"
+                  f"{'' if e.get('core') is None else e['core']},"
                   f"{'' if e.get('judge') is None else e['judge']},{int(e['id'] == st.get('champion'))}")
 
 
@@ -209,6 +223,27 @@ def cmd_serve(a):
     if host not in ("127.0.0.1", "localhost", "::1") and not key:
         sys.exit("reachable from your network, Starseed needs a key: add --key SECRET (or set STARSEED_KEY)")
     serve(a.checkpoint, host, a.port, a.device, a.tokenizer, key, a.threads, a.assistant)
+
+
+def cmd_graft(a):
+    from . import graft
+    if a.action == "fetch":
+        if not a.target:
+            sys.exit("which model? e.g. python -m starseed graft fetch HuggingFaceTB/SmolLM2-360M")
+        r = graft.fetch(a.target, a.out or "", a.context)
+        c = r["config"]
+        print(f"Saved {r['dir']}/teacher.pt: {r['params'] / 1e6:.0f}M params, {c['n_layers']} layers, "
+              f"feed-forward {c['ffn_hidden']}, vocabulary {c['vocab_size']}.")
+        print(f"Next: prepare data with --tokenizer {r['dir']}/tokenizer.json, then `starseed graft prune {r['dir']} "
+              "--calib <that data> --layers N --ffn 0.6`.")
+    elif a.action == "prune":
+        if not a.target or not a.calib or not a.layers:
+            sys.exit("e.g. python -m starseed graft prune graft/smollm2-360m --calib data/graft-edu --layers 24 --ffn 0.6")
+        r = graft.prune_dir(a.target, a.calib, a.layers, a.ffn, a.batches, a.device)
+        print(f"Kept layers {r['layers_kept']} (dropped {r['layers_dropped'] or 'none'}), feed-forward "
+              f"{r['ffn'][0]} → {r['ffn'][1]}: {r['params'][0] / 1e6:.0f}M → {r['params'][1] / 1e6:.0f}M params.")
+        print(f"Saved {a.target}/start.pt. Train it with --init-from {a.target}/start.pt --teacher "
+              f"{a.target}/teacher.pt (configs/graft-ada.toml does both).")
 
 
 def cmd_info(a):
@@ -282,6 +317,11 @@ def main(argv=None):
                    help="train on several prepared datasets at once, e.g. --mix data/fineweb-edu:0.7 --mix data/distill:0.3")
     s.add_argument("--init-from", help="start from this checkpoint's weights, e.g. ladder/champion/model.pt")
     s.add_argument("--fresh", action="store_true", help="start over instead of resuming")
+    s.add_argument("--optimizer", choices=["adamw", "adamw8", "muon"],
+                   help="adamw (default), adamw8 (bitsandbytes, ~75%% less optimizer memory), muon (faster learning)")
+    s.add_argument("--muon-lr", type=float, help="(muon) its own learning rate, default 0.02")
+    s.add_argument("--teacher", help="also learn from this model's guesses (same tokenizer), e.g. graft/smollm2-360m/teacher.pt")
+    s.add_argument("--distill-weight", type=float, help="(teacher) how much of the loss is matching it, default 0.5")
     s.set_defaults(fn=cmd_train)
 
     s = sub.add_parser("sample", help="generate text from a checkpoint")
@@ -303,7 +343,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_sync)
 
     s = sub.add_parser("ladder", help="compare models on a fixed exam and keep the best")
-    s.add_argument("action", choices=["init", "add", "show", "judge", "rule", "prune", "export"])
+    s.add_argument("action", choices=["init", "add", "show", "judge", "rule", "prune", "export", "tasks"])
     s.add_argument("checkpoint", nargs="?")
     s.add_argument("--ladder-dir")
     s.add_argument("--exam", help="(init) text the models never train on, e.g. a validation file")
@@ -316,7 +356,10 @@ def main(argv=None):
     s.add_argument("--model", help="(judge) model name, if the server needs one")
     s.add_argument("--persona", help="(judge) who she should sound like")
     s.add_argument("--all", action="store_true", help="(judge) grade every model again")
-    s.add_argument("--by", choices=["bpb", "judge"], default="bpb", help="(rule) how the champion is chosen")
+    s.add_argument("--by", choices=["bpb", "judge", "core"], default="bpb", help="(rule) how the champion is chosen")
+    s.add_argument("--tasks", help="(tasks) which, comma-separated: hellaswag,arc-easy,arc-challenge,openbookqa")
+    s.add_argument("--per-task", type=int, default=300, help="(tasks) questions kept from each")
+    s.add_argument("--add", help="(tasks) your own questions: a .jsonl of {context, choices, answer}")
     s.add_argument("--keep", type=int, default=5, help="(prune) how many of the best to keep")
     s.set_defaults(fn=cmd_ladder)
 
@@ -390,6 +433,19 @@ def main(argv=None):
     s.add_argument("--key", help="require this API key (or set STARSEED_KEY)")
     s.add_argument("--assistant", default="Stella")
     s.set_defaults(fn=cmd_serve)
+
+    s = sub.add_parser("graft", help="the graft track: start from a small open model, cut it down, retrain it")
+    s.add_argument("action", choices=["fetch", "prune"])
+    s.add_argument("target", nargs="?", help="(fetch) a Hugging Face model like HuggingFaceTB/SmolLM2-360M; "
+                                              "(prune) its folder, like graft/smollm2-360m")
+    s.add_argument("--out", help="(fetch) where to save it (default graft/<name>)")
+    s.add_argument("--context", type=int, default=2048, help="(fetch) the longest text it trains on")
+    s.add_argument("--calib", help="(prune) data prepared with its tokenizer, to measure what matters")
+    s.add_argument("--layers", type=int, help="(prune) how many layers to keep")
+    s.add_argument("--ffn", type=float, default=1.0, help="(prune) the share of feed-forward width to keep, e.g. 0.6")
+    s.add_argument("--batches", type=int, default=32, help="(prune) how much text to measure on")
+    s.add_argument("--device", default="auto")
+    s.set_defaults(fn=cmd_graft)
 
     s = sub.add_parser("info", help="show version, GPU and presets")
     s.set_defaults(fn=cmd_info)

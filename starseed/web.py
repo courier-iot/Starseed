@@ -118,6 +118,25 @@ class Jobs:
             if not re.match(r"^https?://[\w.\-\[\]:]+(:\d+)?/?$", url):
                 raise ValueError("the judge's address looks like http://SERVER:8080")
             return m + ["ladder", "judge", "--url", url], "Ladder: judging"
+        if kind == "tasks":
+            return m + ["ladder", "tasks"], "Ladder: fetching multiple-choice questions"
+        if kind == "graft_fetch":
+            src = str(args.get("source", ""))
+            if src not in GRAFT_SOURCES:
+                raise ValueError("pick one of the listed models")
+            return m + ["graft", "fetch", src], f"Graft track: fetching {src}"
+        if kind == "graft_prune":
+            target = str(args.get("graft", ""))
+            if target not in [g["path"] for g in grafts(self.base)]:
+                raise ValueError("fetch a model for the graft track first")
+            calib = str(args.get("calib", ""))
+            if calib not in [d["path"] for d in datasets(self.base)]:
+                raise ValueError("pick a prepared dataset")
+            layers, ffn = int(args.get("layers") or 0), float(args.get("ffn") or 1.0)
+            if not 1 <= layers <= 200 or not 0.05 <= ffn <= 1.0:
+                raise ValueError("layers from 1 to 200, feed-forward share from 0.05 to 1")
+            return (m + ["graft", "prune", target, "--calib", calib, "--layers", str(layers), "--ffn", str(ffn)],
+                    f"Graft track: cutting {os.path.basename(target)} to {layers} layers")
         raise ValueError(f"unknown job {kind!r}")
 
     def start(self, kind: str, args: dict | None = None) -> dict:
@@ -181,6 +200,29 @@ class Jobs:
             if v and points:
                 vals.append([points[-1][0], float(v.group(1))])
         return {**self.view(job), "lines": lines[-tail:], "loss": points[-2000:], "val": vals}
+
+
+# ---- the graft track (v0.7) ----------------------------------------------------------------------------------------
+GRAFT_SOURCES = ("HuggingFaceTB/SmolLM2-135M", "HuggingFaceTB/SmolLM2-360M")
+
+
+def grafts(base: str = ".") -> list[dict]:
+    out = []
+    root = os.path.join(base, "graft")
+    if not os.path.isdir(root):
+        return out
+    for name in sorted(os.listdir(root)):
+        d = os.path.join(root, name)
+        if os.path.isfile(os.path.join(d, "teacher.pt")):
+            rep = {}
+            try:
+                with open(os.path.join(d, "prune.json")) as f:
+                    rep = json.load(f)
+            except (OSError, ValueError):
+                pass
+            out.append({"name": name, "path": os.path.join("graft", name), "pruned": os.path.isfile(
+                os.path.join(d, "start.pt")), "params": rep.get("params"), "layers_kept": rep.get("layers_kept")})
+    return out
 
 
 # ---- what's prepared -----------------------------------------------------------------------------------------------

@@ -243,8 +243,145 @@ def main():
                             tokenizer=os.path.join(data, "tokenizer.json"))
             assert meta2["train_tokens"] > 1000 and meta2["vocab_size"] == meta["vocab_size"]
             print("parquet: ok")
+        v07(d, data, out)
         ladder.LADDER_DIR = "ladder"
     print("smoke test passed")
+
+
+def v07(d, data, out):
+    """v0.7: grouped heads, Muon, the 8-bit optimizer, learning from a teacher, cutting a model down, the
+    multiple-choice exam, Hugging Face tokenizers, and a real Llama model converted and compared."""
+    from starseed import graft as gr, tasks as mc
+    from starseed.model import ModelConfig
+    from starseed.optim import make_optimizer, newton_schulz
+    from starseed.tokenizer import Tokenizer
+    from starseed.train import distill_loss
+
+    # grouped key/value heads: the cache gives the same text as without it
+    torch.manual_seed(0)
+    gq = Starseed(ModelConfig(vocab_size=300, d_model=64, n_layers=2, n_heads=4, n_kv_heads=2, context=64,
+                              ffn_hidden=96)).eval()
+    assert gq.blocks[0].attn.qkv.weight.shape == (64 + 2 * 32, 64)
+    start = torch.randint(0, 300, (1, 5))
+    assert torch.equal(gq.generate(start, 12, temperature=0, use_cache=True),
+                       gq.generate(start, 12, temperature=0, use_cache=False)), "grouped heads: cache agrees"
+    print("grouped key/value heads: ok")
+
+    # Muon: its updates are (nearly) orthogonal, and it learns
+    sv = torch.linalg.svdvals(newton_schulz(torch.randn(48, 32)))
+    assert 0.5 < float(sv.min()) and float(sv.max()) < 1.5, sv
+    torch.manual_seed(1)
+    m2 = Starseed(preset_config("spark", 300))
+    opt = make_optimizer(m2, TrainConfig(optimizer="muon", lr=3e-3, muon_lr=0.02), "cpu")
+    assert any(g.get("muon") for g in opt.param_groups) and any(not g.get("muon") for g in opt.param_groups)
+    x = torch.randint(0, 300, (4, 32))
+    y = torch.roll(x, -1, 1)
+    l0 = float(m2(x, y)[1])
+    for _ in range(30):
+        opt.zero_grad()
+        loss = m2(x, y)[1]
+        loss.backward()
+        opt.step()
+    assert float(loss) < 0.9 * l0, (l0, float(loss))
+    mout = os.path.join(d, "muon")
+    cm = TrainConfig(data_dir=data, out_dir=mout, preset="spark", batch_size=4, accum=1, max_steps=12, warmup=2,
+                     eval_every=6, eval_batches=1, save_every=6, log_every=6, device="cpu", lr=3e-3,
+                     optimizer="muon", ladder=False)
+    rm = train(cm)
+    assert rm["step"] == 12 and rm["loss"] == rm["loss"], rm
+    assert torch.load(os.path.join(mout, "ckpt.pt"), weights_only=False)["train_config"]["optimizer"] == "muon"
+    cm.max_steps, cm.optimizer = 14, "adamw"
+    assert train(cm)["step"] == 14
+    print(f"muon: loss {l0:.2f} → {float(loss):.2f} on one batch; trains and resumes with another optimizer")
+
+    # the 8-bit optimizer (bitsandbytes), where this machine can run it
+    try:
+        m3 = Starseed(preset_config("spark", 300))
+        o3 = make_optimizer(m3, TrainConfig(optimizer="adamw8"), "cpu")
+        m3(x, y)[1].backward()
+        o3.step()
+        print("8-bit optimizer: ok")
+    except (Exception, SystemExit) as e:   # noqa: BLE001 - CPU-only runners may not have its kernels
+        print(f"8-bit optimizer not available here ({str(e)[:120]}): skipped")
+
+    # learning from a teacher
+    lg = torch.randn(2, 5, 300)
+    tgt = torch.randint(0, 300, (2, 5))
+    assert float(distill_loss(lg, lg, tgt).abs()) < 1e-5 and float(distill_loss(lg, torch.randn(2, 5, 300), tgt)) > 0
+    assert float(distill_loss(lg, torch.randn(2, 5, 300), torch.full((2, 5), -100))) == 0
+    best = os.path.join(out, "best.pt")
+
+    # cutting a model down: measured on real text, then trained with the uncut one as teacher
+    ls, fs = gr.importance(best, data, batches=2, batch_size=2, device="cpu")
+    state, cfg, _ = gr.load_checkpoint(best)
+    small, scfg, rep = gr.prune(state, cfg, ls, fs, cfg["n_layers"] - 1, 0.5)
+    assert len(ls) == cfg["n_layers"] and rep["params"][1] < rep["params"][0], rep
+    start_pt = os.path.join(d, "start.pt")
+    gr.save_checkpoint(start_pt, small, scfg, {"kind": "pruned"})
+    ct = TrainConfig(data_dir=data, out_dir=os.path.join(d, "student"), batch_size=2, accum=1, max_steps=6,
+                     warmup=1, eval_every=3, eval_batches=1, save_every=3, log_every=3, device="cpu",
+                     init_from=start_pt, teacher=best, ladder=False)
+    assert train(ct)["step"] == 6
+    print(f"graft: cut {rep['params'][0]:,} → {rep['params'][1]:,} params, trained with its teacher")
+
+    # the multiple-choice exam, and the ladder's core score
+    tok = Tokenizer.load(os.path.join(out, "tokenizer.json"))
+    mdl = Starseed(ModelConfig.from_dict(torch.load(best, weights_only=False)["model_config"]))
+    mdl.load_state_dict(torch.load(best, weights_only=False)["model"])
+    items = [{"context": "Once upon a time there was a", "choices": [" small star.", " qqq zzz."], "answer": 0}] * 4
+    r = mc.score(mdl, tok, {"own": items}, "cpu")
+    assert 0 <= r["tasks"]["own"]["accuracy"] <= 1 and r["core"] is not None, r
+    mc.save_task("own", items * 3, ladder.LADDER_DIR)
+    e = ladder.add(best, "with core", "cpu")
+    assert e.get("core") is not None and "own" in e["tasks"], e.get("tasks")
+    print(f"multiple-choice exam: core {e['core']}")
+
+    # a Hugging Face tokenizer behind Starseed's interface, and data prepared with it
+    try:
+        from tokenizers import Tokenizer as HT, decoders, models, pre_tokenizers, trainers
+    except ImportError:
+        print("tokenizers not installed: skipped")
+    else:
+        ht = HT(models.BPE())
+        ht.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+        ht.decoder = decoders.ByteLevel()
+        ht.train_from_iterator([STORY] * 50, trainers.BpeTrainer(vocab_size=300, special_tokens=["<|endoftext|>"],
+                                                                  initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+        hp = os.path.join(d, "hf-tokenizer.json")
+        ht.save(hp)
+        hk = Tokenizer.load(hp)
+        text = "Once upon a time<|endoftext|>The star"
+        assert type(hk).__name__ == "HFTokenizer" and hk.decode(hk.encode(text)) == text
+        src = os.path.join(d, "stories.txt")
+        meta = prepare(os.path.join(d, "hfdata"), source="file", train_file=src, workers=1, tokenizer=hp)
+        assert meta["vocab_size"] == hk.vocab_size and meta["train_tokens"] > 1000, meta
+        print("Hugging Face tokenizer: ok")
+
+    # a real (tiny, random) Llama model from Transformers gives the same predictions once converted
+    try:
+        from transformers import LlamaConfig, LlamaForCausalLM
+    except ImportError:
+        print("transformers not installed: conversion check skipped")
+        return
+    torch.manual_seed(2)
+    hc = LlamaConfig(vocab_size=300, hidden_size=64, intermediate_size=96, num_hidden_layers=2, num_attention_heads=4,
+                     num_key_value_heads=2, max_position_embeddings=128, rms_norm_eps=1e-5, rope_theta=10000.0,
+                     tie_word_embeddings=True)
+    ref = LlamaForCausalLM(hc).eval()
+    hdir = os.path.join(d, "hf-llama")
+    ref.save_pretrained(hdir, safe_serialization=True)
+    ccfg = gr.check_config(json.load(open(os.path.join(hdir, "config.json"))))
+    sd = gr.convert(gr.read_safetensors(os.path.join(hdir, "model.safetensors")), ccfg)
+    gr.save_checkpoint(os.path.join(d, "llama.pt"), sd, ccfg, {"source": "test"})
+    ck = torch.load(os.path.join(d, "llama.pt"), weights_only=False)
+    sm = Starseed(ModelConfig.from_dict(ck["model_config"]))
+    sm.load_state_dict(ck["model"])
+    sm.eval()
+    xx = torch.randint(0, 300, (2, 20))
+    with torch.no_grad():
+        a, b = ref(xx).logits, sm(xx)[0]
+    assert torch.allclose(a, b, atol=1e-3), float((a - b).abs().max())
+    print(f"Llama → Starseed: same predictions (largest difference {float((a - b).abs().max()):.1e})")
 
 
 if __name__ == "__main__":

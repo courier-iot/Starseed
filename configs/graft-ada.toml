@@ -1,0 +1,25 @@
+# The graft track (v0.7) on the RTX 2000 Ada (16 GB): a cut-down SmolLM2-360M retrained as Starseed, learning from
+# the uncut original as well as the text. First:
+#   python -m starseed graft fetch HuggingFaceTB/SmolLM2-360M
+#   python -m starseed prepare --source hf --hf-dataset HuggingFaceFW/fineweb-edu --hf-path sample/10BT \
+#       --tokenizer graft/smollm2-360m/tokenizer.json --out data/graft-edu --max-mb 2000
+#   python -m starseed graft prune graft/smollm2-360m --calib data/graft-edu --layers 24 --ffn 0.6
+# Use: python -m starseed train --config configs/graft-ada.toml
+[train]
+data_dir = "data/graft-edu"
+out_dir = "runs/graft-smollm2"
+name = "graft: SmolLM2-360M cut down"
+init_from = "graft/smollm2-360m/start.pt"
+teacher = "graft/smollm2-360m/teacher.pt"
+distill_weight = 0.5     # half from the text, half from the original's guesses
+optimizer = "adamw8"     # bitsandbytes' 8-bit optimizer: room on the card for the teacher too
+batch_size = 4           # the teacher's guesses cover the whole vocabulary: keep batches small
+accum = 16
+max_steps = 20000
+lr = 3e-4
+min_lr = 3e-5
+warmup = 200
+grad_checkpoint = true
+polite = true            # pause whenever Stella is using the card
+polite_every = 200
+polite_threshold = 30

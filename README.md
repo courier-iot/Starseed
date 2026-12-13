@@ -51,7 +51,7 @@ It reads educational web text (FineWeb-Edu) straight from Hugging Face, one file
 Chat training learns only from *her* replies, never your words, using SmolTalk, ShareGPT and Alpaca datasets plus Stella's own chats. Tone training (SimPO / ORPO) learns from every time you corrected her.
 
 **🪜 Keeps the best one**
-The **model ladder** gives every model the same exam, charts its growth and crowns a champion. Each model is kept, so you can always roll back. Stella's Qwen can grade quality and voice too.
+The **model ladder** gives every model the same two exams (how well it predicts text, and multiple-choice questions), charts its growth and crowns a champion. Each model is kept, so you can always roll back. Stella's Qwen can grade quality and voice too.
 
 </td>
 <td width="50%" valign="top">
@@ -66,7 +66,10 @@ It pulls Stella's chats and corrections from StellAI with its own key, which can
 A Stellar-themed web page for a server with no screen. It covers the ladder, live training with a loss chart, datasets, distillation and chat with any model. It's reachable from your own network and Tailscale only, behind a key.
 
 **🐢 Polite, and grows with you**
-It pauses training while Stella is using the graphics card, has memory savers for small cards, and trains on two cards at once (`--gpus 2`) when you add a second.
+It pauses training while Stella is using the graphics card, has memory savers for small cards (now an 8-bit optimizer too), learns faster per step with Muon, and trains on two cards at once (`--gpus 2`) when you add a second.
+
+**🌿 The graft track**
+A second way up the ladder: start from a small open model (SmolLM2), cut it down to size, retrain it as Starseed while it learns from the original. It races the from-scratch models, and the better one wins.
 
 </td>
 </tr>
@@ -145,7 +148,7 @@ It starts in **Shadow mode**, so Stella answers as usual while Starseed quietly 
 | | |
 |---|---|
 | ✅ v0.1 – v0.6 | From scratch, TinyStories, Stella sync, big datasets, the ladder, distillation, chat and tone, serving Stella, two cards, its own page |
-| 🔜 v0.7 | **The graft track:** a pruned small Qwen, retrained as Starseed, racing the pure from-scratch track on the ladder. The better one wins |
+| ✅ v0.7 | **The graft track** (a cut-down SmolLM2 retrained as Starseed, learning from the original), Muon and 8-bit optimizers, the multiple-choice exam |
 | 🌌 Later | Starseed on the phone, offline |
 
 ## 📚 Documentation
@@ -160,20 +163,21 @@ It starts in **Shadow mode**, so Stella answers as usual while Starseed quietly 
 ## 🧑‍💻 For developers
 
 ```text
-starseed/   tokenizer · model · train · data · chat data · distill · ladder · serve + web page · sync · tone
+starseed/   tokenizer · model · optim · train · data · chat data · distill · ladder · tasks · graft · serve + web page · sync · tone
 configs/    TOML training runs          scripts/   setup, train and serve, for Linux and Windows
 tests/      python tests/test_v0*.py (no PyTorch needed) · python tests/smoke_test.py (PyTorch, CPU)
 ```
 
-- **CI:** GitHub Actions runs every test and a full CPU smoke test (training, resuming, the ladder, the cache, the server, two-process training, chat and tone) on each upload to `main`. It then publishes a release `vX.Y.Z` with the project attached.
+- **CI:** GitHub Actions runs every test and a full CPU smoke test (training, resuming, the ladder, the cache, the server, two-process training, chat and tone, Muon, pruning and a converted Llama model) on each upload to `main`. It then publishes a release `vX.Y.Z` with the project attached.
 - **Commands:** `python -m starseed --help` lists everything, and each command has its own `--help`.
 
 ## ⚖️ Data and credits
 
 - **Datasets:** check each one's licence before you train on it. TinyStories, FineWeb-Edu and SmolTalk are published openly on Hugging Face.
 - **Qwen's text:** distillation uses text from Stella's Qwen model, which uses the Apache 2.0 licence.
+- **The graft track:** a grafted model starts as someone else's (SmolLM2 is Apache 2.0) and keeps that licence. The multiple-choice questions come from HellaSwag (MIT), ARC (CC BY-SA 4.0) and OpenBookQA (Apache 2.0).
 
-Starseed stands on the shoulders of PyTorch, Hugging Face's open datasets, and ideas from Unsloth, Axolotl, LlamaFactory and torchtune. Thank you. 💜
+Starseed stands on the shoulders of PyTorch, Hugging Face's open datasets and tokenizers, bitsandbytes, and ideas from nanochat (Muon, the CORE score), NVIDIA's Minitron (pruning), Unsloth, Axolotl, LlamaFactory and torchtune. Thank you. 💜
 
 <div align="center">
 
