@@ -158,23 +158,27 @@ check(st2["by"] == "core" and "best core score" in ladder.table(), "the champion
 check(raises(lambda: ladder.set_rule("vibes"), "core"), "an unknown rule is refused")
 
 # ---- Hugging Face tokenizers -----------------------------------------------------------------------------------------
-hf_tok = {"version": "1.0", "added_tokens": [{"id": 0, "content": "<|endoftext|>", "special": True}],
-          "model": {"type": "BPE", "vocab": {"<|endoftext|>": 0, "a": 1, "b": 2, "ab": 3}, "merges": ["a b"]},
-          "pre_tokenizer": None, "normalizer": None, "post_processor": None, "decoder": None}
 p = os.path.join(tmp, "hf-tokenizer.json")
-json.dump(hf_tok, open(p, "w"))
 try:
-    import tokenizers  # noqa: F401
+    from tokenizers import Tokenizer as HT, decoders, models
     have_tok = True
 except ImportError:
     have_tok = False
 if have_tok:
+    # made by the library itself, so the file is exactly what Hugging Face writes
+    ht = HT(models.BPE(vocab={"<|endoftext|>": 0, "a": 1, "b": 2, "ab": 3}, merges=[("a", "b")]))
+    ht.add_special_tokens(["<|endoftext|>"])
+    ht.decoder = decoders.Fuse()
+    ht.save(p)
     tk = Tokenizer.load(p)
     ids = tk.encode("ab<|endoftext|>ba")
     check(type(tk).__name__ == "HFTokenizer" and tk.vocab_size == 4 and tk.eot_id == 0, "a Hugging Face tokenizer.json "
-          "loads behind the same interface")
-    check(ids[:2] == [3, 0] and tk.decode(ids) == "ab<|endoftext|>ba", "it splits on the end-of-text marker", ids)
+          "loads behind the same interface", (type(tk).__name__, tk.vocab_size, tk.eot_id))
+    check(ids == [3, 0, 2, 1] and tk.decode(ids) == "ab<|endoftext|>ba", "it splits on the end-of-text marker",
+          (ids, tk.decode(ids)))
 else:
+    # (the shape of a Hugging Face file is enough to tell it apart; without the library it says what to install)
+    json.dump({"version": "1.0", "added_tokens": [], "model": {"type": "BPE", "vocab": {}, "merges": []}}, open(p, "w"))
     check(raises(lambda: Tokenizer.load(p), "pip install tokenizers"), "without the library it says what to install")
 own_tok = Tokenizer.train("hello world " * 50, 300)
 own_tok.save(os.path.join(tmp, "own.json"))

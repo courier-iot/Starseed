@@ -1,5 +1,10 @@
 # Starseed changelog
 
+## 0.7.1
+
+**Changed**
+- **Tests:** the Hugging Face tokenizer check builds its test file with the `tokenizers` library itself (a hand-written one was missing fields the library requires, which failed the v0.7 tests on GitHub). Starseed's own code is unchanged.
+
 ## 0.7.0
 
 **Added**
