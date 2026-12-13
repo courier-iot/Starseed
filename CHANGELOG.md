@@ -1,5 +1,10 @@
 # Starseed changelog
 
+## 0.7.2
+
+**Changed**
+- The ladder's judge asks Stella's model through `distill.ask`, the same function distillation uses, instead of its own copy of that request (it also asks Qwen to answer without a thinking block now).
+
 ## 0.7.1
 
 **Changed**

@@ -24,7 +24,6 @@ import math
 import os
 import shutil
 import time
-import urllib.request
 import uuid
 
 LADDER_DIR = "ladder"
@@ -221,6 +220,7 @@ def prune(keep: int = 5) -> list[str]:
 def judge(url: str, persona: str = "", key: str = "", model: str = "", only_missing: bool = True,
           timeout: float = 300) -> list[dict]:
     """Asks an OpenAI-compatible server (StellAI's llama-server) to grade each model's samples 1-10."""
+    from .distill import ask
     state = load()
     persona = persona or "Stella: warm, capable, a light space-explorer touch, concise and practical."
     done = []
@@ -231,17 +231,7 @@ def judge(url: str, persona: str = "", key: str = "", model: str = "", only_miss
         msg = ("You grade a small language model's writing. For the continuations below give two scores from 1 to 10: "
                "'quality' (fluent, sensible, on-topic) and 'voice' (sounds like this character: " + persona + "). "
                'Answer with JSON only, like {"quality": 5, "voice": 4}.\n\n' + shown)
-        body = {"messages": [{"role": "user", "content": msg}], "temperature": 0, "max_tokens": 60}
-        if model:
-            body["model"] = model
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = "Bearer " + key
-        req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", data=json.dumps(body).encode(),
-                                     headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            text = json.load(r)["choices"][0]["message"]["content"]
-        g = _parse_grades(text)
+        g = _parse_grades(ask(url, msg, key, model, max_tokens=60, temperature=0, timeout=timeout))
         e["judge_detail"] = g
         e["judge"] = round((g["quality"] + g["voice"]) / 2, 2)
         done.append({"id": e["id"], "name": e["name"], **g})
