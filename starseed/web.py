@@ -118,6 +118,8 @@ class Jobs:
             if not re.match(r"^https?://[\w.\-\[\]:]+(:\d+)?/?$", url):
                 raise ValueError("the judge's address looks like http://SERVER:8080")
             return m + ["ladder", "judge", "--url", url], "Ladder: judging"
+        if kind == "selftest":
+            return m + ["selftest"], "Self-test: every part, tiny, on this card"
         if kind == "tasks":
             return m + ["ladder", "tasks"], "Ladder: fetching multiple-choice questions"
         if kind == "graft_fetch":

@@ -256,6 +256,11 @@ def v07(d, data, out):
     from starseed.optim import make_optimizer, newton_schulz
     from starseed.tokenizer import Tokenizer
     from starseed.train import distill_loss
+    from starseed import selftest
+
+    st = selftest.run("cpu")
+    assert not st["failed"], st["failed"]
+    print("selftest on the processor: ok")
 
     # grouped key/value heads: the cache gives the same text as without it
     torch.manual_seed(0)

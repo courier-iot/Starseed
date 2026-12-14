@@ -110,8 +110,9 @@ It starts in **Shadow mode**, so Stella answers as usual while Starseed quietly 
 
 1. **Set the exam** (once): on its page, Settings → *The ladder's exam*, or `python -m starseed ladder init --exam data/tinystories/raw/val.txt`.
 2. **Train** a first model on TinyStories: Training → `ember-2060`, or `scripts/train_linux.sh ember`. When it finishes, it lands on the ladder by itself.
-3. **Talk to it** in the Chat tab, or with `python -m starseed chat`.
-4. **Grow it** through the [knowledge stage](docs/guide.md#the-knowledge-stage) and the [personality stage](docs/guide.md#chat-personality-and-tone).
+3. **Check the card** once: Settings → *Self-test*, or `python -m starseed selftest` (a minute or two).
+4. **Talk to it** in the Chat tab, or with `python -m starseed chat`.
+5. **Grow it** through the [knowledge stage](docs/guide.md#the-knowledge-stage) and the [personality stage](docs/guide.md#chat-personality-and-tone).
 
 ### 💪 What hardware do I need?
 

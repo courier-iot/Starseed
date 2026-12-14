@@ -194,6 +194,8 @@ async function settingsTab() {
   $("#main").innerHTML = `<div class="card purple"><p class="label">Stella sync</p><div class="row"><label class="sub"><input type="checkbox" id="se" ${s.sync_enabled ? "checked" : ""}> sync every night at</label><input id="sh" type="number" min="0" max="23" value="${s.sync_hour}" style="width:5em"><span class="sub">:00</span></div>
     <p class="sub">${OV.sync.hub ? "Connected to " + esc(OV.sync.hub) + "." : "Not connected yet: StellAI connects Starseed when it starts it."}</p></div>
     ${OV.ladder.ready ? "" : `<div class="card cyan"><p class="label">The ladder's exam</p>${OV.exams.length ? `<div class="row"><select id="exam">${OV.exams.map(x => `<option>${esc(x)}</option>`).join("")}</select><button class="b fill" id="einit">Use this exam</button></div>` : `<p class="sub">Prepare a dataset first; its validation text becomes the exam.</p>`}<p class="sub">Every model is scored on the same exam, so set it once and keep it.</p></div>`}
+    <div class="card green"><p class="label">Self-test</p><p class="sub">Every part (training, Muon, the 8-bit optimizer, learning from a teacher, cutting a model down, the exam), tiny, on this card, in a minute or two. Run it after installing or updating, or before a long run.</p>
+      <div class="row"><button class="b" id="stgo">Run the self-test</button></div></div>
     <div class="card cyan"><p class="label">Multiple-choice exam</p><p class="sub">${Object.keys(OV.tasks || {}).length ? "Asking " + Object.entries(OV.tasks).map(([k, n]) => `${esc(k)} (${n})`).join(", ") + ": every model added gets a core score (0 = guessing, 1 = all right)." : "Questions from HellaSwag, ARC and OpenBookQA, the same for every model: a second score beside bits per byte."}</p>
       <div class="row"><button class="b" id="tgo">${Object.keys(OV.tasks || {}).length ? "Fetch them again" : "Fetch the questions"}</button></div></div>
     <div class="card purple"><p class="label">Graft track</p><p class="sub">Start from a small open model, cut it down and retrain it as Starseed; it races the from-scratch models on the ladder. It keeps that model's tokenizer and licence.</p>
@@ -211,6 +213,7 @@ async function settingsTab() {
   const ei = $("#einit"); if (ei) ei.onclick = async () => { try { await api("/api/ladder/init", { exam: $("#exam").value }); show("settings"); } catch (e) { alert(e.message); } };
   const job = async (kind, args) => { try { const j = await api("/api/jobs", { kind, args }); JOB = j.id; show("train"); } catch (e) { alert(e.message); } };
   $("#tgo").onclick = () => job("tasks", {});
+  $("#stgo").onclick = () => job("selftest", {});
   $("#gfetch").onclick = () => job("graft_fetch", { source: $("#gsrc").value });
   const gp = $("#gprune"); if (gp) gp.onclick = () => job("graft_prune", { graft: $("#gdir").value, calib: $("#gcal").value, layers: +$("#glay").value, ffn: +$("#gffn").value });
   $("#forget").onclick = () => { try { localStorage.removeItem("starseed-key"); } catch {} KEY = ""; askKey(); };

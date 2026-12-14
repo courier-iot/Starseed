@@ -246,6 +246,11 @@ def cmd_graft(a):
               f"{a.target}/teacher.pt (configs/graft-ada.toml does both).")
 
 
+def cmd_selftest(a):
+    from . import selftest
+    sys.exit(selftest.main(a.device, a.json))
+
+
 def cmd_info(a):
     print(f"Starseed v{__version__}")
     try:
@@ -446,6 +451,11 @@ def main(argv=None):
     s.add_argument("--batches", type=int, default=32, help="(prune) how much text to measure on")
     s.add_argument("--device", default="auto")
     s.set_defaults(fn=cmd_graft)
+
+    s = sub.add_parser("selftest", help="check every part on this machine's card, tiny, in a minute or two")
+    s.add_argument("--device", default="auto")
+    s.add_argument("--json", action="store_true", help="print the results as JSON")
+    s.set_defaults(fn=cmd_selftest)
 
     s = sub.add_parser("info", help="show version, GPU and presets")
     s.set_defaults(fn=cmd_info)

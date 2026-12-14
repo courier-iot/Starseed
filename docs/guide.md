@@ -281,3 +281,13 @@ python -m starseed train --config configs/graft-ada.toml
 - A grafted model **keeps its source's tokenizer and licence** (it says so in `graft/<model>/SOURCE.txt`); the from-scratch track stays entirely yours. Data for it must be prepared with its `tokenizer.json`, and every other command (chat, serve, the ladder, tone) works with it unchanged.
 - From the web page: Settings → *Graft track* fetches SmolLM2 135M or 360M and cuts it down; Training runs `graft-ada`.
 
+## The self-test
+
+```bash
+python -m starseed selftest            # the graphics card if there is one
+python -m starseed selftest --device cpu
+```
+
+- Every part, tiny, on this machine, in a minute or two: a training step, gradient checkpointing, grouped heads and the cache, Muon, 8-bit AdamW, learning from a teacher, cutting a model down, the multiple-choice exam. Each line says ok, skip or FAIL, what went wrong, and how much of the card it used.
+- It builds its models from random numbers (no data, no downloads), so a failure points at this machine (driver, PyTorch, bitsandbytes), not at your data. Run it after installing, after a driver or PyTorch update, or before a long run. On the web page: Settings → *Self-test*.
+

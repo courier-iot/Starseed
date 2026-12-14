@@ -1,5 +1,10 @@
 # Starseed changelog
 
+## 0.8.0
+
+**Added**
+- **`starseed selftest`:** every part (a training step, gradient checkpointing, grouped heads with the cache, Muon, 8-bit AdamW, learning from a teacher, cutting a model down, the multiple-choice exam) on tiny random models, on the real card, in a minute or two, with the memory each used. Also a button on the web page (Settings → Self-test), and run on the processor by the GitHub smoke test.
+
 ## 0.7.2
 
 **Changed**
